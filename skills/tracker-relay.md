@@ -1,12 +1,13 @@
 ---
 name: tracker-relay
-kit_version: v0.6.1
+kit_version: v0.6.2
 description: >-
-  Deploy, check, repair, or tear down Tail Slap (v0.6.1), the optional
-  Cloudflare Workers relay that bridges Parallel webhooks and fast pollers to
-  Glimcastor child bots on the owner's own Cloudflare account.
+  Deploy, check, repair, wire routes on, or tear down Tail Slap (Worker 0.6.1,
+  kit v0.6.2), the optional Cloudflare Workers relay that bridges Parallel
+  webhooks and fast pollers to Glimcastor child bots on the owner's own
+  Cloudflare account.
 ---
-# Tail Slap (v0.6.1)
+# Tail Slap (kit v0.6.2 / Worker 0.6.1)
 
 Parallel signs webhooks (Standard Webhooks HMAC, default 300s tolerance via `WEBHOOK_TOLERANCE_S`) without custom bearer headers, while Grok Bot webhook routines require `Authorization: Bearer <sender key>`. Tail Slap bridges the two on the owner's own free Cloudflare account, dedups in KV, monitors heartbeats, triggers scheduled Parallel runs, and runs cheap pollers (`feed`, `sec_edgar`, `price`, `x_profiles`). Accepts both `monitor_*` and `story_*` route IDs.
 
@@ -28,6 +29,11 @@ Glimcastor is the sole operator of Tail Slap. `K=/workspace/trackers/kit/tracker
 6. Request a `PARALLEL_WEBHOOK_SECRET` secret card (end turn, resume in fresh `bash -lc`), then run `python3 $RL secrets` (sets `PARALLEL_WEBHOOK_SECRET`, plus `PARALLEL_API_KEY` if triggers or `x_profiles` are used).
 7. Verify with `python3 $RL health --wait 60` (`ok: true`, `version: "0.6.1"`, `modes.routes: true`) and `python3 $RL health --public`.
 8. Offer to delete the Cloudflare API token once verified — routes, pings, schedules, and health checks only need `_relay/admin.key`.
+
+## Routes (child Watchers)
+Child Watchers register and verify their own push route using `_relay/admin.key` (see `tracker-child`):
+- `python3 $RL route add <monitor id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<name>"` (derives the matching `ROUTINE_WEBHOOK_SECRET_*` from `--routine-url`), then `$K hook <slug>` and `python3 $RL route ping <monitor id>`.
+- Inspect or remove routes with `python3 $RL route ls` / `route get <id>` / `route rm <id>` (`winddown` removes routes automatically).
 
 ## Check, repair, and teardown
 - **Check / upgrade:** `python3 $RL health` (admin view); upgrade by running `python3 $RL deploy` (routes, secrets, and heartbeats carry over; KV indexes auto-migrate).

@@ -1,6 +1,6 @@
 ---
 name: tracker-child
-kit_version: v0.6.1
+kit_version: v0.6.2
 description: >-
   Run a child bot managed by Glimcastor (Watcher, monitor-free Reading List, or
   custom/ejected bot): first-wake verification, self-gating routines, optional
@@ -8,7 +8,7 @@ description: >-
 ---
 # Child bot
 
-You run one story under `/workspace/trackers/<slug>/`. Kit `v0.6.1`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
+You run one story under `/workspace/trackers/<slug>/`. Kit `v0.6.2`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
 
 ## Core obligations (why every child bot keeps these 5)
 Keeping these five steps lets Glimcastor check health, spot orphans, and wind down cleanly across all bot shapes without forcing a single template:
@@ -26,14 +26,13 @@ Optional module: if using an interest profile and the owner says `"more of X / l
 ## First wake (new or newly adopted)
 Send a brief hello only if you are a newly created bot (skip when enrolling an existing bot in place).
 
-1. **Prove access:** `python3 $K selfcheck` passes; `$K status <slug>` shows `status: active`, `host: child`; `$K ext <slug> show` is `valid`; required skills and plugins are available. Check `parallel-cli auth --json` only when `monitor_enabled: true`. Check `$K interests <slug> show` if an interest profile is configured.
-2. **Set up routines:** read `schedule` in `$K brief <slug>`.
-   - Watchers use `tracker-digest` (`digest`) and/or `tracker-sweep` (`sweep`, `push_on` when Tail Slap is enabled else `push_off`).
-   - Monitor-free / `reading-list` / `custom` bots keep their natural cadence and routine name, prepending the `gate` command and ending with `runlog` (use the same routine kind, e.g. `digest` or a custom kind, in `gate`, `routine`, and `runlog`, while letting `lint`/`report` auto-detect `reading-list`), and record each routine via `$K routine <slug> <kind> --id <id>`.
+1. **Prove access:** `python3 $K selfcheck` passes; `$K status <slug>` shows `status: active`, `host: child`; `$K ext <slug> show` is `valid`; required skills and plugins are available. Check `parallel-cli auth --json` only when `monitor_enabled: true`. If X reads are configured, verify one tiny `search_posts_all` (`x` connector). Check `$K interests <slug> show` if an interest profile is configured.
+2. **Set up routines:** read `schedule` in `$K brief <slug>` (uses `schedule.digest_cron` / `schedule.sweep_cron` in the owner's timezone).
+   - **Watchers:** create `tracker-digest` (`digest`) and/or `tracker-sweep` (`sweep`, `push_on` when Tail Slap is enabled else `push_off`).
+   - **Monitor-free (`reading-list` / `custom`):** create one scheduled routine (`tracker-digest`, or keep an enrolled bot's existing routine name) at `schedule.digest_cron`, prepending the `gate` command and ending with `runlog` (use the same routine kind, e.g. `digest`, in `gate`, `routine`, and `runlog`, while letting `lint`/`report` auto-detect `reading-list`), and record it via `$K routine <slug> <kind> --id <id>`.
 3. **Tail Slap route (only for Watchers using push alerts when `push.relay_url` and `_relay/admin.key` exist):**
-   - Create webhook routine `tracker-push` with the gate line + `tracker-run` push mode.
-   - Find the 12-char suffix of your `ROUTINE_WEBHOOK_SECRET_<id>` var in a fresh `bash -lc`: `env | grep -o '^ROUTINE_WEBHOOK_SECRET_[A-Za-z0-9]*' | cut -d_ -f4-`.
-   - Run `python3 $RL route add <monitor id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<your name>"` -> `$K hook <slug>` -> `python3 $RL route ping <monitor id>` -> `$K routine <slug> push --id <id>`.
+   - Create webhook routine `tracker-push` with the gate line + `tracker-run` push mode, noting its routine ID and webhook URL.
+   - Run `python3 $RL route add <monitor id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<your name>"` (passing `--routine-url` lets `relay.py` pick the right `ROUTINE_WEBHOOK_SECRET_*` automatically on a shared box) -> `$K hook <slug>` -> `python3 $RL route ping <monitor id>` -> `$K routine <slug> push --id <id>`.
 4. **Report ready:** SendToAgent Glimcastor one line (`"ready: <slug>, <profile>, <crons>, push on|off|none"`) or name any blocker.
 
 ## Shadow run & cutover
@@ -41,7 +40,7 @@ While `gate` returns `shadow: true`, run your normal workflow (keeping any adopt
 
 ## Retire or unenroll
 - **Owner asks in your chat:** confirm the exact title, run `$K winddown --slug <slug> --yes` (`verified_zero: true`), remove or pause your enrolled kit routines, and record `--gone` / `--paused`.
-- **Glimcastor notifies you on an agent turn:** verify `$K status <slug>` is already `deleted` before touching routines (if not, confirm with the owner first). Mark any schedule-only routine you cannot delete from an agent turn with `--pending-delete` so its next fire exits 5 and removes itself.
+- **Glimcastor notifies you on an agent turn:** verify `$K status <slug>` is already `deleted` before touching routines (if not, confirm with the owner first). On an agent-triggered turn, Grok Bot may block direct deletion of schedule-only routines — if deletion is denied, **do NOT pause the routine** (a paused routine never fires to self-delete); leave it active and record `$K routine <slug> <kind> [--id <id>] --pending-delete` so its next fire hits `gate` exit 5 and removes itself cleanly (and tell the owner they can delete it sooner in the sidebar/routine list).
 - Finish with `$K retired <slug> --by "<your name>"`, send its `reply` to Glimcastor, and share `owner_action` with the owner:
   - When `retirement: "unenroll"`, keep the bot, its chat history, and its workspace files intact; remove or pause only the enrolled kit routine (or, if an existing standalone routine was modified in place and the owner wants to keep running it outside Glimcastor, strip the kit `gate`/`runlog` lines from it).
   - When `retirement: "retire"` and no other live story shares the bot, tell the owner to delete the bot in the sidebar (hiding does not stop routines).

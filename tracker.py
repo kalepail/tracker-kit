@@ -169,15 +169,16 @@ def schedule_info(c):
         return {"when": "as news lands", "cron": None, "digest_cron": None, "weekday_name": None,
                 "cron_note": "alerts: tracker-child picks the sweep cron from sweep_cron", "sweep_cron": sweep}
     sc = c.get("schedule") or {}
-    every, hour, wd = sc.get("every_days") or 1, sc.get("hour", 8), sc.get("weekday")
+    every, hour, minute, wd = sc.get("every_days") or 1, sc.get("hour", 8), sc.get("minute", 0) or 0, sc.get("weekday")
+    hm = f"{hour}:{minute:02d}"
     name = WEEKDAYS[wd].capitalize() if wd is not None else None
     if every % 7 == 0 and wd is not None:
-        cron = f"0 {hour} * * {(wd + 1) % 7}"
-        when = (f"a weekly digest on {name}s" if every == 7 else f"a digest every {every} days on {name}s") + f" at {hour}:00"
+        cron = f"{minute} {hour} * * {(wd + 1) % 7}"
+        when = (f"a weekly digest on {name}s" if every == 7 else f"a digest every {every} days on {name}s") + f" at {hm}"
         note = "fires weekly; `tracker.py due` skips weeks that aren't due" if every > 7 else "fires once a week"
     else:
-        cron = f"0 {hour} * * *"
-        when = ("a daily digest" if every == 1 else f"a digest every {every} days") + f" at {hour}:00"
+        cron = f"{minute} {hour} * * *"
+        when = ("a daily digest" if every == 1 else f"a digest every {every} days") + f" at {hm}"
         note = "fires daily" + ("" if every == 1 else f"; `tracker.py due` sends only every {every} days")
     if c.get("mode") == "both": when = "alerts as news lands, plus " + when
     return {"when": when, "cron": cron, "digest_cron": cron, "weekday_name": name, "cron_note": note, "sweep_cron": sweep}
@@ -261,6 +262,24 @@ def ensure_install_id():
         d["install_id"] = iid
         save(setup_path(), d)
         return iid
+
+SETUP_STEPS = ("kit", "parallel", "x", "push", "relay")
+def cmd_setup(a):
+    """Ensure _setup.json exists with an install_id, optionally record one onboarding step check."""
+    os.makedirs(ROOT, exist_ok=True)
+    with global_lock():
+        d = load(setup_path(), {}) or {}
+        if not d.get("install_id"): d["install_id"] = "inst_" + secrets.token_hex(8)
+        if getattr(a, "step", None):
+            st_val = getattr(a, "status", "ok") or "ok"
+            step_key = "push" if a.step == "relay" else a.step
+            cur = d.get(step_key) if isinstance(d.get(step_key), dict) else {}
+            cur.update({"ok": st_val == "ok", "status": st_val, "checked_at": now().isoformat(timespec="minutes")})
+            if getattr(a, "note", None) is not None: cur["note"] = scrub(a.note)[:300]
+            d[step_key] = cur
+        if getattr(a, "tz", None): d["timezone"] = a.tz
+        save(setup_path(), d)
+    out({"ok": True, "path": setup_path(), "install_id": d["install_id"], "setup": d})
 
 def slug_ok(s): return isinstance(s, str) and bool(SLUG_ANY.match(s)) and ".." not in s
 
@@ -425,25 +444,34 @@ def cmd_new(a):
     if a.weekday is not None and a.mode != "event" and (a.every_days or 1) % 7:
         die("--weekday needs --every-days 7 (or 14, 21...); a weekday on a daily or N-day digest is ignored by `due`")
     if not 0 <= a.hour <= 23: die("--hour must be 0-23 (the owner's local time)")
+    minute = getattr(a, "minute", 0) or 0
+    if not 0 <= minute <= 59: die("--minute must be 0-59")
     prof = getattr(a, "profile", "watch") or "watch"
     no_mon = bool(getattr(a, "no_monitor", False)) or prof == "reading-list"
     ret_mode = getattr(a, "retirement", None) or "retire"
+    rep_kind = getattr(a, "report_kind", None)
+    if rep_kind == "reading-list" and prof == "watch":
+        die("--report-kind reading-list is not allowed on watch stories (use --profile reading-list or custom)")
     os.makedirs(p(a.slug, "reports"), exist_ok=True)
     os.makedirs(p(a.slug, "scripts"), exist_ok=True)
+    sched = {"every_days": a.every_days, "hour": a.hour, "weekday": a.weekday, **({"minute": minute} if minute else {})} if a.mode != "event" else None
     c = {"slug": a.slug, "title": a.title, "profile": prof, "status": "active", "created": now().isoformat(timespec="minutes"),
          "intake": {"text": a.intake_text, "url": a.intake_url},
          "mode": a.mode,
-         "schedule": {"every_days": a.every_days, "hour": a.hour, "weekday": a.weekday} if a.mode != "event" else None,
+         "schedule": sched,
          "monitor": None if no_mon else {"id": None, "query": None, "frequency": None, "processor": "lite"},
          "bar": {"material": [], "noise": []},
          "x": {"keep": [], "watch": [], "keywords": [], "min_likes": 50},
          "affects_you": a.affects, "caps": DEFAULT_CAPS,
-         "host": a.host, "owner": {"agent_id": None, "agent_name": None}, "routines": {}}
-    if ret_mode != "retire":
-        c["retirement"] = {"mode": ret_mode, "keep_history": True}
+         "host": a.host, "owner": {"agent_id": None, "agent_name": None}, "routines": {},
+         "retirement": {"mode": ret_mode, "keep_history": ret_mode == "unenroll"}}
     if prof == "reading-list":
         c["dedup"] = {"own_days": 30}
         c["extensions"] = {"report": {"kind": "reading-list", "no_framing": True, "require_opened": False, "require_why": False}}
+    elif rep_kind == "reading-list":
+        c["extensions"] = {"report": {"kind": "reading-list", "no_framing": True, "require_opened": False, "require_why": False}}
+    elif rep_kind:
+        c["extensions"] = {"report": {"kind": rep_kind}}
     ip = getattr(a, "interest_profile", None)
     if ip:
         fp = p(a.slug, "interests.md") if ip in ("default", "true", "yes") else ip
@@ -483,6 +511,19 @@ def cmd_set(a):
                             die('dedup.read_from kinds must be a list of strings (e.g. ["alert"])')
                         continue
                     die('dedup.read_from must be a JSON list of slugs or {"slug":"...","days":7,"kinds":["alert"]} objects')
+            if k.startswith("schedule."):
+                sub = k[len("schedule."):]
+                if sub not in ("every_days", "hour", "minute", "weekday"):
+                    die(f"unknown schedule field {sub!r} (allowed: every_days, hour, minute, weekday)")
+                if sub == "hour" and (isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= 23):
+                    die("schedule.hour must be an integer 0-23")
+                if sub == "minute" and (isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= 59):
+                    die("schedule.minute must be an integer 0-59")
+                if sub == "every_days" and val is not None and (isinstance(val, bool) or not isinstance(val, int) or val < 1):
+                    die("schedule.every_days must be a positive integer")
+                if sub == "weekday" and val is not None and (isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= 6):
+                    die("schedule.weekday must be an integer 0-6 (Monday=0) or null")
+                if c.get("schedule") is None: c["schedule"] = {"every_days": 1, "hour": 8, "weekday": None}
             setpath(c, k, val)
     mutate(a.slug, f); out({"ok": True})
 
@@ -523,6 +564,11 @@ def freq_hours(f):
 
 def cmd_events(a):
     c, s = cfg(a.slug), st(a.slug)
+    if not monitor_enabled(c):
+        info = s.get("pending_info") or {}
+        pend = [{"event_id": x, **info.get(x, {})} for x in s.get("pending") or []]
+        out({"slug": a.slug, "monitor": None, "monitor_enabled": False, "events": [], "pending": pend,
+             "note": "monitor-free story; use `tracker.py source run <slug>` for new items"}); return
     mid = (c.get("monitor") or {}).get("id")
     if not mid: die("tracker has no monitor id")
     if s["cursor"].get("monitor") != mid:   # new or replaced monitor: old completion times don't apply
@@ -727,8 +773,8 @@ def cmd_report(a):
          **({"lint_problems": all_probs} if all_probs else {})})
 
 def last_slot(c, t):
-    sc = c.get("schedule") or {}; every, hour, wd = sc.get("every_days") or 1, sc.get("hour", 8), sc.get("weekday")
-    cand = t.replace(hour=hour, minute=0, second=0, microsecond=0)
+    sc = c.get("schedule") or {}; every, hour, minute, wd = sc.get("every_days") or 1, sc.get("hour", 8), sc.get("minute", 0) or 0, sc.get("weekday")
+    cand = t.replace(hour=hour, minute=minute, second=0, microsecond=0)
     if cand > t: cand -= dt.timedelta(days=1)
     if wd is not None and every % 7 == 0:
         while cand.weekday() != wd: cand -= dt.timedelta(days=1)
@@ -747,7 +793,7 @@ def is_due(c, s, t):
     """Digest due now? Mode both counts only digests (alerts don't reset it). With active hours that hold alerts, a
     digest never goes out in quiet hours, and one whose slot fell in quiet hours is due when the window opens."""
     sc = c.get("schedule") or {}
-    every, hour, wd = sc.get("every_days") or 1, sc.get("hour", 8), sc.get("weekday")
+    every, hour, minute, wd = sc.get("every_days") or 1, sc.get("hour", 8), sc.get("minute", 0) or 0, sc.get("weekday")
     ah = ah_of(c); hold = bool(ah) and ah.get("quiet_alerts", "hold") == "hold"
     if hold and not in_window(ah, t): return False
     last = newest_ts([s.get("last_digest_at"), s.get("last_digest_slot_at"), s.get("last_report_at") if c.get("mode") == "scheduled" else None])
@@ -755,7 +801,7 @@ def is_due(c, s, t):
     if not lt:   # v0.5.3: no digest yet: the first one is the first slot after the story was created or adopted
         anc = story_anchor(c)
         if anc and last_slot(c, t) < anc: return False
-    if t.hour >= hour and not (wd is not None and every % 7 == 0 and t.weekday() != wd):
+    if (t.hour, t.minute) >= (hour, minute) and not (wd is not None and every % 7 == 0 and t.weekday() != wd):
         if not lt or (t.date() - lt.date()).days >= every: return True
     if hold:   # the slot fell in quiet hours: due at the window's next opening, within a day
         slot = last_slot(c, t)
@@ -811,6 +857,7 @@ def cmd_list(a):
         try: c, s = cfg(slug), st(slug)
         except Corrupt as e: rows.append({"slug": slug, "error": str(e)}); continue
         if a.host and host(c) != a.host: continue
+        if getattr(a, "active", False) and c.get("status") == "deleted": continue
         m = c.get("monitor") or {}; h = story_health(slug, c, s, t)
         rows.append({"slug": slug, "title": c.get("title"), "profile": profile_of(c), "status": c.get("status"), "host": host(c),
                      "agent": (c.get("owner") or {}).get("agent_name"), "mode": c.get("mode"),
@@ -1514,7 +1561,7 @@ def render(name, c):
     for x in dd.get("read_from") or []:
         if isinstance(x, str): rf_list.append(x)
         elif isinstance(x, dict) and x.get("slug"): rf_list.append(f"{x['slug']} ({x.get('days', 7)}d)")
-    vals = {"title": c["title"], "slug": c["slug"], "affects": c.get("affects_you") or "", "when": when,
+    vals = {"title": c["title"], "slug": c["slug"], "affects": (c.get("affects_you") or "").strip().rstrip("."), "when": when,
             "profile": profile_of(c), "retirement_mode": retirement_mode(c),
             "monitor_id": m.get("id") or ("(none — monitor-free)" if not monitor_enabled(c) else "(not created yet)"),
             "frequency": m.get("frequency") or ("(none)" if not monitor_enabled(c) else "(not set)"),
@@ -1526,7 +1573,8 @@ def render(name, c):
             "noise": "; ".join((c.get("bar") or {}).get("noise") or []) or "(see tracker.json)", "trackers_dir": ROOT,
             "cron_line": cron_line, "hours_line": "Active hours: " + hours_text(ah_of(c)) + "." if ah_of(c) else "Active hours: none (around the clock).",
             "ext_block": ext_render(c), "mode": c.get("mode") or "event", "agent_name": (c.get("owner") or {}).get("agent_name") or default_bot_name(c),
-            "routine_kind": "digest" if profile_of(c) == "reading-list" else "<kind>",
+            "routine_kind": "digest" if (profile_of(c) == "reading-list" or si.get("cron")) else "run",
+            "routine_line": f"Routine: {digest_line}.\n" if digest_line else "",
             "interests_bullet": (f"- Living interests (`{interest_file(c['slug'], c)}`): read via `tracker.py interests {c['slug']} show`; refresh active threads with `interests update --file <md>` (owner feedback preserved) and record chat preferences with `interests feedback --more/--less`. During shadow mode, keep adopted `interests.md` read-only.\n"
                                  if c.get("interest_profile") else ""),
             "old_routines": ", ".join(ad.get("old_routines") or []) or "your old routines", "old_worker": ad.get("old_worker") or "(none recorded)",
@@ -1557,9 +1605,12 @@ def cmd_brief(a):
     c = cfg(a.slug)
     if not monitor_enabled(c):
         fl = "; ".join(hard_floor_for(c))
+        job = (c.get("affects_you") or c["title"]).strip().rstrip(".")
+        when_s = schedule_info(c)["when"]
+        when_s = (when_s[0].upper() + when_s[1:]) if when_s else "Scheduled run"
         desc = (f"I'm {default_bot_name(c)}, a monitor-free {profile_of(c)} bot in {parent_agent_name()}'s tracker-kit fleet "
                 f"(slug `{c['slug']}`, retirement mode: `{retirement_mode(c)}`).\n\n"
-                f"Job: {c.get('affects_you') or c['title']}. {schedule_info(c)['when']}.\n"
+                f"Job: {job}. {when_s}.\n"
                 f"Files live under `{p(c['slug'])}/` (bot-owned scripts in `{p(c['slug'], 'scripts')}/` survive kit upgrades).\n"
                 f"Hard floor: {fl}.")
     else:
@@ -1700,7 +1751,7 @@ def cmd_winddown(a):
     retiring = set(slugs)
     push = setup_push(); relay = bool(push.get("relay_url")) and not a.keep_routes
     route_mode = relay and admin_key_present()
-    steps, manual, stories, shared_mon = [], [], [], {}
+    steps, manual, stories, shared_mon, removed_relays = [], [], [], {}, set()
     for slug in slugs:
         c = cfg(slug); mid = (c.get("monitor") or {}).get("id"); had_push = bool(c.get("push")); had_sched = bool(c.get("relay_sched"))
         relay_id = mid or (f"story_{slug}" if not monitor_enabled(c) and (had_sched or had_push or relay_sched(c).get("pollers")) else None)
@@ -1745,7 +1796,9 @@ def cmd_winddown(a):
                 if not a.dry_run:
                     code, d = relay_cmd("route", "rm", relay_id)
                     if code: steps[-1]["error"] = d.get("error") or d; relay_ok = False
-                    elif had_sched: mutate(slug, lambda c_: c_.pop("relay_sched", None))
+                    else:
+                        removed_relays.add(relay_id)
+                        if had_sched: mutate(slug, lambda c_: c_.pop("relay_sched", None))
         elif mid and relay and had_push and not users:
             # single-route relay (no admin key): a signed relay.forget drops the heartbeat
             steps.append({"tracker": slug, "do": "forget heartbeat on the relay", "monitor": mid})
@@ -1765,6 +1818,7 @@ def cmd_winddown(a):
             else: steps.append({"tracker": slug, "do": "keep webhook record (relay step failed; re-run winddown to retry)"})
     # verify: re-read everything from the source of truth (route get, not list: KV lists lag up to a minute)
     left = []
+    verify_sleep = float(os.environ.get("TRACKER_WINDDOWN_VERIFY_SLEEP", "1.5"))
     for slug in slugs:
         c = cfg(slug); mid = (c.get("monitor") or {}).get("id"); o = c.get("owner") or {}; users = shared_mon.get(slug)
         had_sched_v = bool(c.get("relay_sched")) or (not mid and bool(relay_sched(c).get("pollers")))
@@ -1772,10 +1826,19 @@ def cmd_winddown(a):
         mst = monitor_status(mid) if mid and not users else None
         if mid and not users and mst not in GONE: left.append({"tracker": slug, "left": "monitor not cancelled" if mst else "monitor status unreadable", "monitor": mid})
         if relay_id and route_mode and not users:
-            code, d = relay_cmd("route", "get", relay_id, "--wait", "0")
+            tries = 3 if (not a.dry_run and relay_id in removed_relays) else 1
+            code, d = 0, {}
+            for attempt in range(tries):
+                code, d = relay_cmd("route", "get", relay_id, "--wait", "0")
+                if not code and d.get("exists") is False: break
+                if attempt + 1 < tries and verify_sleep > 0: time.sleep(verify_sleep * (attempt + 1))
             if code or d.get("exists") is not False: left.append({"tracker": slug, "left": "relay route" if d.get("exists") else "relay route unverified", "monitor": relay_id})
             if had_sched_v or not mid:
-                scode, sd = relay_cmd("sched", "get", relay_id)
+                scode, sd = 0, {}
+                for attempt in range(tries):
+                    scode, sd = relay_cmd("sched", "get", relay_id)
+                    if not scode and sd.get("exists") is False: break
+                    if attempt + 1 < tries and verify_sleep > 0: time.sleep(verify_sleep * (attempt + 1))
                 if scode or sd.get("exists") is not False: left.append({"tracker": slug, "left": "relay schedule" if sd.get("exists") else "relay schedule unverified", "monitor": relay_id})
         if c.get("status") != "deleted": left.append({"tracker": slug, "left": "status not deleted"})
         manual += cleanup_steps(slug, c, retiring)
@@ -2892,7 +2955,8 @@ def record_items(slug, src, items, ok=True, err=None):
         ss["last_run"] = t
         if not ok:
             ss["errors"] = ss.get("errors", 0) + 1; ss["last_error"] = scrub(err or "?")[:300]; save(p(slug, "state.json"), s); return [], 0
-        baseline = not ss.get("initialized") and src.get("first_run", "baseline") == "baseline"
+        default_first = "emit" if profile_of(safe_cfg(slug)) == "reading-list" else "baseline"
+        baseline = not ss.get("initialized") and src.get("first_run", default_first) == "baseline"
         seen = set(ss["seen"]); pend = s.setdefault("pending", []); info = s.setdefault("pending_info", {})
         for raw in items:
             it = norm_item(raw); tk = title_key(it.get("title")) if src.get("type") == "rss" else None; ks = {it["id"], tk} - {None}
@@ -2976,27 +3040,41 @@ def cmd_source(a):
         out({"slug": a.slug, "source": name, "new_events": new, "baselined": base, "next": "handle new_events like monitor events (tracker-run A.3), then `tracker.py mark`" if new else None}); return
     if a.action != "run": die("source actions: run | record | list")
     if a.name and a.name not in srcs: die(f"no source {a.name!r} in {a.slug}'s extensions")
-    if c.get("status") != "active" and not a.force: out({"slug": a.slug, "skipped": f"story is {c.get('status')}"}); return
+    dry = bool(getattr(a, "dry_run", False))
+    if c.get("status") != "active" and not (a.force or dry): out({"slug": a.slug, "skipped": f"story is {c.get('status')}"}); return
     t = now(); s = st(a.slug); new_all, errors, skipped, base_all, bot_due = [], [], [], {}, []
     for n, src in srcs.items():
         if a.name and n != a.name: continue
         ss = (s.get("sources") or {}).get(n) or {}; due, why = src_due(c, src, ss, t)
         if not kit_runs(src):
-            if due or a.force: bot_due.append({"name": n, "type": src["type"], "how": bot_source_how(a.slug, src)})
+            if due or a.force or dry: bot_due.append({"name": n, "type": src["type"], "how": bot_source_how(a.slug, src)})
             else: skipped.append({"name": n, "why": why})
             continue
-        if not (due or a.force): skipped.append({"name": n, "why": why}); continue
+        if not (due or a.force or dry): skipped.append({"name": n, "why": why}); continue
         try:
             if src["type"] == "price":   # via yahoo: the kit reads the quote, price_record decides
-                new, base = price_record(a.slug, src, yahoo_quote(src["symbol"])); new_all += new
-                if base: base_all[n] = base
+                q = yahoo_quote(src["symbol"])
+                if dry: new_all.append({"source": n, "type": "price", "preview": q})
+                else:
+                    new, base = price_record(a.slug, src, q); new_all += new
+                    if base: base_all[n] = base
                 continue
             items = {"url": lambda: items_url(a.slug, src), "rss": lambda: items_rss(src), "sec_edgar": lambda: items_sec(src),
                      "command": lambda: items_cmd(a.slug, src)}[src["type"]]()
-            new, base = record_items(a.slug, src, items); new_all += new
-            if base: base_all[n] = base
+            if dry:
+                normed = [norm_item(raw) for raw in items]
+                new_all.append({"source": n, "type": src["type"], "count": len(normed), "sample": normed[:5]})
+            else:
+                new, base = record_items(a.slug, src, items); new_all += new
+                if base: base_all[n] = base
         except Exception as ex:
-            msg = f"{ex.__class__.__name__}: {ex}"[:300]; record_items(a.slug, src, [], ok=False, err=msg); errors.append({"name": n, "error": msg})
+            msg = f"{ex.__class__.__name__}: {ex}"[:300]
+            if not dry: record_items(a.slug, src, [], ok=False, err=msg)
+            errors.append({"name": n, "error": msg})
+    if dry:
+        out({"slug": a.slug, "dry_run": True, "sources": new_all, "errors": errors, "skipped": skipped, "bot_sources_due": bot_due})
+        if errors and not new_all: sys.exit(1)
+        return
     s = st(a.slug); fresh = {e_["event_id"] for e_ in new_all}
     still = [{"event_id": x, **(s.get("pending_info") or {}).get(x, {})} for x in s.get("pending", []) if x.startswith("src:") and x not in fresh]
     out({"slug": a.slug, "new_events": new_all, "baselined": base_all, "errors": errors, "skipped": skipped, "bot_sources_due": bot_due,
@@ -3130,9 +3208,11 @@ def cmd_adopt(a):
     shadow_until = (t + dt.timedelta(days=a.parallel_days)).date().isoformat() if a.parallel_days > 0 else None
     mon_obj = None if no_mon else {"id": a.monitor, "query": (info.get("settings") or {}).get("query") or info.get("query"), "frequency": freq,
                                    "processor": info.get("processor") or "lite", **({"trigger": trig} if trig else {})}
+    ad_min = getattr(a, "minute", 0) or 0
+    if not 0 <= ad_min <= 59: die("--minute must be 0-59")
     c = {"slug": a.slug, "title": a.title, "profile": prof, "status": "active", "created": t.isoformat(timespec="minutes"),
          "intake": {"text": a.intake_text or f"{'enrolled' if no_mon else 'adopted'} from {a.agent_name}'s existing setup", "url": None}, "mode": a.mode,
-         "schedule": {"every_days": a.every_days, "hour": a.hour, "weekday": a.weekday} if a.mode != "event" else None,
+         "schedule": {"every_days": a.every_days, "hour": a.hour, "weekday": a.weekday, **({"minute": ad_min} if ad_min else {})} if a.mode != "event" else None,
          "monitor": mon_obj,
          "bar": {"material": [], "noise": []}, "x": {"keep": [], "watch": [], "keywords": [], "min_likes": 50},
          "affects_you": a.affects, "caps": DEFAULT_CAPS, "host": "child",
@@ -3305,8 +3385,9 @@ def main():
     n.add_argument("--profile", choices=list(PROFILES), default="watch", help="watch (default), reading-list, or custom")
     n.add_argument("--no-monitor", action="store_true", help="monitor-free story (no Parallel monitor required)")
     n.add_argument("--retirement", choices=list(RETIRE_MODES), default="retire", help="retire (default) or unenroll (keep bot + history)")
+    n.add_argument("--report-kind", choices=list(REPORT_KINDS), help="default report kind (e.g. reading-list on a custom bot)")
     n.add_argument("--interest-profile", help="path to interests.md (or 'default' for <story>/interests.md)")
-    n.add_argument("--every-days", type=int); n.add_argument("--hour", type=int, default=8); n.add_argument("--weekday", type=parse_weekday, help="mon..sun or 0-6, Monday=0")
+    n.add_argument("--every-days", type=int); n.add_argument("--hour", type=int, default=8); n.add_argument("--minute", type=int, default=0); n.add_argument("--weekday", type=parse_weekday, help="mon..sun or 0-6, Monday=0")
     n.add_argument("--host", choices=["parent", "child"], default="parent", help="who runs the story: parent (Glimcastor, default) or child (its own story bot)")
     n.add_argument("--intake-text"); n.add_argument("--intake-url")
     n.add_argument("--affects", required=True, help="one line: why this topic matters to the user (feeds 'why it matters')")
@@ -3331,7 +3412,7 @@ def main():
     ad.add_argument("--read-from", action="append", help="opt-in cross-bot sent log to read: SLUG[:DAYS[:KIND1,KIND2]] (repeatable)")
     ad.add_argument("--agent-id", required=True); ad.add_argument("--agent-name", required=True)
     ad.add_argument("--title", required=True); ad.add_argument("--affects", required=True); ad.add_argument("--mode", choices=list(MODES), default="event")
-    ad.add_argument("--every-days", type=int); ad.add_argument("--hour", type=int, default=8); ad.add_argument("--weekday", type=parse_weekday)
+    ad.add_argument("--every-days", type=int); ad.add_argument("--hour", type=int, default=8); ad.add_argument("--minute", type=int, default=0); ad.add_argument("--weekday", type=parse_weekday)
     ad.add_argument("--frequency", help="override the monitor's frequency as recorded (default: what Parallel reports)")
     ad.add_argument("--baseline", choices=["now", "none"], default="now", help="now (default): every event so far counts as seen; none: the first `events` call is the baseline")
     ad.add_argument("--baseline-from", help="the old bot's state/notes file to import into baseline.md")
@@ -3353,6 +3434,7 @@ def main():
     so = sp.add_parser("source", help="extra sources: run | record | list")
     so.add_argument("action", choices=["run", "record", "list"]); so.add_argument("slug"); so.add_argument("args", nargs="*")
     so.add_argument("--name"); so.add_argument("--force", action="store_true", help="ignore cadence and active hours")
+    so.add_argument("--dry-run", action="store_true", help="for `source run`: fetch and preview items without writing state.json")
     so.add_argument("--empty", action="store_true", help="for `source record`: record a clean empty run (resets errors)")
     so.add_argument("--error", help="for `source record`: record a source fetch error (triggers orphan alert at 3)"); so.set_defaults(f=cmd_source)
     hr = sp.add_parser("hours", help="active hours: show | set | off | apply")
@@ -3362,7 +3444,10 @@ def main():
     hr.set_defaults(f=cmd_hours)
     dg = sp.add_parser("digest"); dg.add_argument("slug"); dg.set_defaults(f=cmd_digest)
     du = sp.add_parser("due"); du.add_argument("--slug", action="append"); du.add_argument("--host", choices=["parent", "child"]); du.set_defaults(f=cmd_due)
-    ls = sp.add_parser("list"); ls.add_argument("--host", choices=["parent", "child"]); ls.set_defaults(f=cmd_list)
+    ls = sp.add_parser("list"); ls.add_argument("--host", choices=["parent", "child"]); ls.add_argument("--active", action="store_true", help="hide retired/deleted stories"); ls.set_defaults(f=cmd_list)
+    su = sp.add_parser("setup", help="ensure _setup.json and install_id exist; optionally record an onboarding step")
+    su.add_argument("--step", choices=list(SETUP_STEPS)); su.add_argument("--status", choices=["ok", "skip", "fail"], default="ok")
+    su.add_argument("--note"); su.add_argument("--tz", help="record owner timezone (e.g. America/New_York)"); su.set_defaults(f=cmd_setup)
     sn = sp.add_parser("sent", help="per-bot sent log and opt-in cross-bot dedup: check | record | list")
     sn.add_argument("slug"); sn.add_argument("action", choices=["check", "record", "list"]); sn.add_argument("urls", nargs="*")
     sn.add_argument("--file", help="markdown or JSON file (or - for stdin)"); sn.add_argument("--days", type=float)

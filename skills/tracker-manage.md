@@ -1,6 +1,6 @@
 ---
 name: tracker-manage
-kit_version: v0.6.1
+kit_version: v0.6.2
 description: >-
   List fleet bots and liveness, pause, resume, edit, eject, retire, or unenroll
   stories, inspect orphans and overdue runs, wind everything down, or report
@@ -8,11 +8,11 @@ description: >-
 ---
 # Manage stories
 
-Kit `v0.6.1`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
+Kit `v0.6.2`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
 Scope: child bots edit only their own story; Glimcastor forwards `host: child` requests via `SendToAgent` and acts directly on `host: parent` stories. Change or retire only the story the owner explicitly names.
 
 ## Inspect & check liveness (no watchdog routines)
-- **Fleet overview:** `$K list` prints one row per story with `profile`, `monitor_enabled`, `last_run`, `health` (`ok`, `starting`, `overdue`, `never_ran`, `error_streak`, `paused`, `retired`), routines, and extensions.
+- **Fleet overview:** `$K list [--active]` prints one row per story with `profile`, `monitor_enabled`, `last_run`, `health` (`ok`, `starting`, `overdue`, `never_ran`, `error_streak`, `paused`, `retired`), routines, and extensions.
 - **Single story:** `$K status <slug>` prints detailed `health`, live monitor status (only if `monitor_enabled`), `retirement` mode, `budget_left`, `interest_profile`, `dedup`, and source error counts.
 - **Edit / pause / resume:** `$K set <slug> key=json ...`, `$K status <slug> paused` (slow Parallel monitor to `30d` if paused >1 week), `$K status <slug> active` (retired stories require `--reopen`). Eject to custom with `$K eject <slug> --yes`.
 

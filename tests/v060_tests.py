@@ -253,6 +253,7 @@ def run(check, Env, TK):
 
         # ---- H10: install.sh TRACKER_KIT_SHA256 + refusal of branch fallback
         _install_hardening_checks(check, KIT)
+        _v062_e2e_checks(check, Env, TK)
     finally:
         e.close()
 
@@ -390,3 +391,136 @@ def _install_hardening_checks(check, KIT):
               r3.returncode != 0 and "refusing mutable branch fallback" in r3.stdout, r3.stdout + r3.stderr)
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+def _v062_e2e_checks(check, Env, TK):
+    e = Env()
+    try:
+        R = e.run
+        T = os.path.join(e.dir, "trackers")
+        ex = {"TRACKER_WINDDOWN_VERIFY_SLEEP": "0"}
+
+        # 1. tracker.py setup creates _setup.json + eager install_id while preserving existing push config
+        d_su = tempfile.mkdtemp(prefix="tk-v062-setup-")
+        try:
+            c1, j1, out1, err1 = R("setup", "--step", "kit", "--status", "ok", "--note", "v0.6.2", "--tz", "America/New_York", extra={**ex, "TRACKERS_DIR": d_su})
+            check("v0.6.2 setup: creates _setup.json with eager install_id and timezone",
+                  c1 == 0 and str((j1 or {}).get("install_id", "")).startswith("inst_")
+                  and j1["setup"]["kit"]["ok"] is True and j1["setup"]["timezone"] == "America/New_York", out1 + err1)
+            sfile = os.path.join(d_su, "_setup.json")
+            sd = json.load(open(sfile)); sd["push"] = {"relay_url": "https://relay.example.workers.dev", "account_id": "acct123"}
+            json.dump(sd, open(sfile, "w"))
+            c2, j2, out2, err2 = R("setup", "--step", "relay", "--status", "ok", "--note", "0.6.1", extra={**ex, "TRACKERS_DIR": d_su})
+            check("v0.6.2 setup: preserves push.relay_url/account_id on --step relay",
+                  c2 == 0 and j2["setup"]["push"]["relay_url"] == "https://relay.example.workers.dev"
+                  and j2["setup"]["push"]["account_id"] == "acct123" and j2["setup"]["push"]["ok"] is True, out2 + err2)
+        finally:
+            shutil.rmtree(d_su, ignore_errors=True)
+
+        # 2. schedule.minute support + validation, clean descriptions (no double period), concrete routine_kind + Routine line
+        c_m, _, om, em = R("new", "min-rl", "--title", "Systems List", "--mode", "scheduled", "--profile", "reading-list",
+                           "--every-days", "1", "--hour", "8", "--minute", "30", "--host", "child",
+                           "--affects", "Keeps me sharp on distributed systems.", extra=ex)
+        check("v0.6.2 new: --minute 30 succeeds on reading-list", c_m == 0, om + em)
+        _, br_m, _, _ = R("brief", "min-rl", extra=ex)
+        check("v0.6.2 schedule.minute: brief cron is 30 8 * * * and Routine line appears in enroll-brief",
+              br_m["schedule"]["cron"] == "30 8 * * *" and "8:30" in br_m["schedule"]["when"]
+              and "Routine: routine tracker-digest (kind digest), cron `30 8 * * *`" in br_m["brief"]
+              and ".." not in br_m["description"] and "A daily digest at 8:30." in br_m["description"], br_m)
+        s_ok, _, _, _ = R("set", "min-rl", "schedule.minute=45", extra=ex)
+        _, br_m2, _, _ = R("brief", "min-rl", extra=ex)
+        sb1, _, _, sb1e = R("set", "min-rl", "schedule.minute=75", extra=ex)
+        sb2, _, _, sb2e = R("set", "min-rl", "schedule.bogus=1", extra=ex)
+        check("v0.6.2 set schedule.*: accepts valid minute and rejects invalid/unknown keys",
+              s_ok == 0 and br_m2["schedule"]["cron"] == "45 8 * * *" and sb1 != 0 and sb2 != 0,
+              f"{br_m2['schedule']} | {sb1e} | {sb2e}")
+
+        # 3. Watch description has no double period + explicit retirement.mode="retire"; watch refuses --report-kind reading-list
+        wb, _, _, _ = R("new", "w-bad-rk", "--title", "Bad Watch", "--mode", "event", "--profile", "watch",
+                        "--report-kind", "reading-list", "--affects", "test.", extra=ex)
+        wo, _, _, _ = R("new", "w-dot", "--title", "Dot Watch", "--mode", "event", "--profile", "watch",
+                        "--affects", "Hits our workers deploys.", extra=ex)
+        _, br_w, _, _ = R("brief", "w-dot", extra=ex)
+        cfg_w = json.load(open(os.path.join(T, "w-dot", "tracker.json")))
+        check("v0.6.2 watch: rejects --report-kind reading-list, strips double period, persists retirement.mode=retire",
+              wb != 0 and wo == 0 and ".." not in br_w["description"]
+              and cfg_w.get("retirement", {}).get("mode") == "retire", br_w["description"])
+
+        # 4. Custom bot: --report-kind reading-list, zero literal <kind> in brief, events exits 0 cleanly on monitor-free
+        co, _, _, _ = R("new", "cust-hn", "--title", "HN Custom", "--mode", "scheduled", "--profile", "custom",
+                        "--no-monitor", "--retirement", "unenroll", "--report-kind", "reading-list",
+                        "--every-days", "1", "--hour", "9", "--minute", "15", "--host", "child",
+                        "--affects", "Top 3 HN links.", extra=ex)
+        _, br_c, _, _ = R("brief", "cust-hn", extra=ex)
+        evc, ev_cj, _, _ = R("events", "cust-hn", extra=ex)
+        evw, _, _, evwe = R("events", "w-dot", extra=ex)
+        check("v0.6.2 custom & events: --report-kind applied, no <kind> placeholder, monitor-free events returns 0 while watch missing id fails",
+              co == 0 and "<kind>" not in br_c["brief"] and "--kind digest" in br_c["brief"]
+              and "cron `15 9 * * *`" in br_c["brief"]
+              and evc == 0 and ev_cj.get("monitor_enabled") is False and ev_cj.get("events") == []
+              and evw != 0, f"{ev_cj} | {evwe}")
+
+        # 5. source run --dry-run (no state mutation) + reading-list default first_run=emit
+        sc_path = os.path.join(T, "min-rl", "scripts", "feed.py")
+        with open(sc_path, "w") as fh:
+            fh.write('import json; print(json.dumps([{"id":"i1","title":"Rust TPDE","url":"https://example.org/tpde","date":"2026-12-09"}]))\n')
+        as_c, _, _, _ = R("ext", "min-rl", "add", "sources",
+                          json.dumps({"name": "feed", "type": "command", "command": "python3 {scripts}/feed.py"}), extra=ex)
+        dc, dj, _, _ = R("source", "run", "min-rl", "--dry-run", extra=ex)
+        st_after_dry = json.load(open(os.path.join(T, "min-rl", "state.json")))
+        rc, rj, _, _ = R("source", "run", "min-rl", extra=ex)
+        check("v0.6.2 source run --dry-run + reading-list first_run=emit",
+              as_c == 0 and dc == 0 and dj.get("dry_run") is True
+              and dj["sources"][0]["count"] == 1 and not st_after_dry.get("sources")
+              and rc == 0 and len(rj.get("new_events") or []) == 1 and not rj.get("baselined"),
+              f"dry={dj} real={rj}")
+
+        # 6. list --active hides deleted stories while default list keeps them
+        R("winddown", "--slug", "cust-hn", "--yes", extra=ex)
+        _, ls_all, _, _ = R("list", extra=ex)
+        _, ls_act, _, _ = R("list", "--active", extra=ex)
+        check("v0.6.2 list --active hides retired/deleted stories",
+              any(x["slug"] == "cust-hn" for x in ls_all) and not any(x["slug"] == "cust-hn" for x in ls_act),
+              f"all={len(ls_all)} act={len(ls_act)}")
+
+        # 7. winddown KV eventual-consistency retry on route get after route rm
+        state_kv = {"deleted": False, "lag_reads": 1}
+        class LagRelay(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))).decode())
+                op = body.get("op")
+                if op in ("del", "delete", "rm", "remove"):
+                    state_kv["deleted"] = True
+                    resp = {"ok": True}
+                elif op == "get":
+                    if state_kv["deleted"]:
+                        if state_kv["lag_reads"] > 0:
+                            state_kv["lag_reads"] -= 1
+                            resp = {"ok": True, "exists": True, "route": {"monitor_id": body.get("monitor_id")}}
+                        else:
+                            resp = {"ok": True, "exists": False}
+                    else:
+                        resp = {"ok": True, "exists": True, "route": {"monitor_id": body.get("monitor_id")}}
+                else:
+                    resp = {"ok": True, "routes": [], "schedules": []}
+                raw = json.dumps(resp).encode()
+                self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), LagRelay)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        try:
+            os.makedirs(os.path.join(T, "_relay"), exist_ok=True)
+            kf = os.path.join(T, "_relay", "admin.key")
+            open(kf, "w").write("rk_test_admin_key_" + "a" * 32); os.chmod(kf, 0o600)
+            msf = os.path.join(e.dir, "mstate.json")
+            json.dump({"monitor_lag001": "active"}, open(msf, "w"))
+            json.dump({"push": {"relay_url": f"http://127.0.0.1:{srv.server_address[1]}"}}, open(os.path.join(T, "_setup.json"), "w"))
+            lag_ex = {**ex, "FAKE_MON_STATE": msf}
+            R("new", "lag-w", "--title", "Lag Watch", "--mode", "event", "--affects", "Test lag", extra=lag_ex)
+            R("set", "lag-w", 'monitor.id="monitor_lag001"', 'push={"relay_url":"http://127.0.0.1"}', extra=lag_ex)
+            wc, wj, wout, werr = R("winddown", "--slug", "lag-w", "--yes", extra=lag_ex)
+            check("v0.6.2 winddown: retries route get across KV eventual-consistency lag",
+                  wc == 0 and (wj or {}).get("verified_zero") is True and state_kv["lag_reads"] == 0, wout + werr)
+        finally:
+            srv.shutdown()
+    finally:
+        e.close()

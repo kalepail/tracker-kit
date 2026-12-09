@@ -5,6 +5,7 @@ Your bot-owned scripts live in `{{scripts_dir}}/` and survive every kit upgrade.
 Living interest profile: {{interest_file}}.
 Per-bot sent log: {{sent_file}} (also reads opt-in sent logs from: {{read_from}}).
 Delivery: {{when}}. {{hours_line}}
+{{routine_line}}
 
 {{ext_block}}
 

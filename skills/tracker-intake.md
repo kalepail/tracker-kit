@@ -1,6 +1,6 @@
 ---
 name: tracker-intake
-kit_version: v0.6.1
+kit_version: v0.6.2
 description: >-
   Turn a user's request into a running read-only bot: fast Watch intake for
   "watch X", a guided Design Interview for reading lists, digests, or
@@ -10,7 +10,7 @@ description: >-
 ---
 # Tracker intake
 
-Kit `v0.6.1`. `K=/workspace/trackers/kit/tracker.py`.
+Kit `v0.6.2`. `K=/workspace/trackers/kit/tracker.py`.
 Scope check first: Glimcastor builds and manages **read-only information bots** (Watchers, Reading Lists/Digests, and custom read-only bots). If the request needs write actions (posting/blocking on X, placing trades, moving money, modifying external repos), explain that it sits outside Glimcastor's read-only floor and belongs in a general bot builder or standalone bot.
 
 ## Choose the lane
@@ -27,13 +27,13 @@ Intake budget: 3 Parallel searches, 6 extracts, 3 X reads.
 2. **Send a where-it-stands briefing first:** run one fast Parallel search, open 3–6 primary sources with `parallel-cli extract`, and send 3–5 dated facts with links. This gives value immediately and seeds `baseline.md` so old news doesn't re-alert.
 3. **Confirm the plan before creating anything:** share a compact summary (title, material bar, ignored noise, cadence/quiet hours + timezone, verified X handles, optional extras, `affects_you`, estimated Parallel cost, child bot name `"<Title> Watch"`) and wait for "ok". (If the target and cadence are already clear in turn 1, you can deliver step 2 + step 3 together with a proposed `affects_you` and confirm any remaining detail like timezone.)
 4. **Build and hand off:**
-   - Create the story: `$K new <slug> --title "<title>" --affects "<why>" --mode event|scheduled|both --host child [--every-days N --hour H --weekday mon..sun]`.
+   - Create the story: `$K new <slug> --title "<title>" --affects "<why>" --mode event|scheduled|both --host child [--every-days N --hour H --minute M --weekday mon..sun]`.
    - Record opened baseline URLs (`$K opened <slug> <urls...>`) and write `baseline.md`.
    - Create the Parallel monitor including `install_id` from `/workspace/trackers/_setup.json` (if present) alongside `tracker` and `freq_h` in `--metadata`. Check `parallel-cli monitor list` before retrying a timed-out create so you never create a duplicate.
    - Save monitor, bar, and X config via `$K set <slug>` (values are JSON-parsed, so quote strings inside single quotes):
      `monitor.id='"<id>"' monitor.frequency='"4h"' monitor.query='"<query>"' bar.material='[...]' bar.noise='[...]' x.keep='[...]' x.keywords='[...]' x.min_likes=50`
    - Configure optional `hours` (`$K hours <slug> set ...` + `$K hours <slug> apply` if `--night-frequency` is set) and `ext`, then check `$K events <slug>` (if pending items exist, run `$K mark <slug> baseline all`).
-   - Run `$K brief <slug>`, create the child bot via `CreateAgent` using the exact `brief.name` (max 60 chars), save `owner.agent_id='"<id>"' owner.agent_name='"<exact brief.name>"'` (must match `CreateAgent` name or `gate` fails `owner_mismatch`), send `brief.brief` via `SendToAgent`, and wait for its ready reply. If `CreateAgent` is unavailable, host on parent (`host='"parent"'`) with shared routines.
+   - Run `$K brief <slug>`, create the child bot via `CreateAgent` using the exact `brief.name` (max 60 chars) and `brief.description`, save `owner.agent_id='"<id>"' owner.agent_name='"<exact brief.name>"'` (must match `CreateAgent` name or `gate` fails `owner_mismatch`), then hand off setup **once** by sending `brief.brief` via `SendToAgent` (don't duplicate setup steps in both the initial creation prompt and a second follow-up message) and wait for its ready reply. If `CreateAgent` is unavailable, host on parent (`host='"parent"'`) with shared routines.
 
 ---
 
@@ -48,10 +48,10 @@ Ask one focused question at a time (**skip anything the user already answered**)
 5. **Confirm before building:** restate profile (`reading-list` or `custom`), sources (`bot_fetch` + `<slug>/scripts/`), schedule + timezone, dedup `read_from`, interest profile, retirement mode (`retire` vs `unenroll`), cost ($0 Parallel when monitor-free), and wait for "ok".
 
 Build cleanly:
-- `$K new <slug> --title "<title>" --affects "<why>" --mode scheduled --profile reading-list --no-monitor --every-days 1 --hour 8 --host child --interest-profile default --retirement unenroll` (auto-initializes `interests.md`; use `--profile custom` for bespoke bots, adding `--no-monitor` if monitor-free).
-- Add sources with `$K ext <slug> add sources '<json>'` and tune caps with `$K ext <slug> set 'report.max_items=8'` (preserves `reading-list` defaults; `ext set --file` replaces all of `extensions`). Sources default to `"first_run": "baseline"` (quietly bookmarking existing items on run 1 so only new ones surface tomorrow) — run `$K source run <slug>` / `source record` at setup to baseline, or set `"first_run": "emit"` if existing recent items should appear on run 1.
+- `$K new <slug> --title "<title>" --affects "<why>" --mode scheduled --profile reading-list --no-monitor --every-days 1 --hour 8 --minute 0 --host child --interest-profile default --retirement unenroll` (auto-initializes `interests.md`; use `--profile custom --no-monitor [--report-kind reading-list]` for bespoke monitor-free bots).
+- Add sources with `$K ext <slug> add sources '<json>'` and tune caps with `$K ext <slug> set 'report.max_items=8'` (preserves `reading-list` defaults; `ext set --file` replaces all of `extensions`). Test newly written scripts with `$K source run <slug> --dry-run` so you verify items without marking them seen. `reading-list` sources default to `"first_run": "emit"` (ready to deliver on day 1); Watch and Custom sources default to `"first_run": "baseline"` (set `"first_run": "emit"` if a custom bot should emit on run 1).
 - Configure opt-in cross-bot dedup via `$K set <slug> 'dedup.read_from=[{"slug":"<watcher>","days":7,"kinds":["alert"]}]'` (note: `adopt --read-from` uses `<slug>:7:alert` shorthand).
-- Run `$K brief <slug>` (`brief.name` omits `" Watch"` for monitor-free bots), create the child bot via `CreateAgent`, save `owner.agent_id` and `owner.agent_name` (exact `brief.name`) via `$K set`, send `brief.brief` via `SendToAgent`, and wait for ready.
+- Run `$K brief <slug>` (`brief.name` omits `" Watch"` for monitor-free bots), create the child bot via `CreateAgent` with `brief.name` + `brief.description`, save `owner.agent_id` and `owner.agent_name` (exact `brief.name`) via `$K set`, send `brief.brief` **once** via `SendToAgent`, and wait for ready.
 
 ---
 

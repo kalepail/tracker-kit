@@ -16,11 +16,11 @@ The owl picks up faint signals; the beaver shapes the flow: the dam is catch-up,
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v0.6.1/install.sh -o /tmp/tracker-kit-install.sh \
-  && bash /tmp/tracker-kit-install.sh v0.6.1 /workspace/trackers/kit
+curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v0.6.2/install.sh -o /tmp/tracker-kit-install.sh \
+  && bash /tmp/tracker-kit-install.sh v0.6.2 /workspace/trackers/kit
 ```
 
-This installs the pinned release `v0.6.1` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
+This installs the pinned release `v0.6.2` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
 default (`TRACKER_KIT_ALLOW_BRANCH=1` is dev-only), supports optional `TRACKER_KIT_SHA256=<sha256>` tarball pinning,
 checks every file (including `CHARTER.md` and `skills/tracker-*.md`) against `SHA256SUMS`, keeps any previous copy as
 `kit.prev-<timestamp>`, and runs the offline self-check on the new copy before swapping it in (a failed check leaves
@@ -32,10 +32,8 @@ interest profiles, and bot-owned scripts live outside it (`_setup.json`, `_relay
 `<slug>/scripts/` under `/workspace/trackers/`), so an upgrade never touches them. Every bot on the box shares one kit,
 so upgrade once.
 
-Relay version: v0.6.1 bumps `RELAY_VERSION` to `0.6.1` (minimal public `/health`, authenticated admin `health`, KV
-index keys eliminating cron `list()` ops, single retry on transient poller timeouts/5xx, `story_*` routes, 300s default
-webhook tolerance). Redeploy once after
-upgrading: `python3 relay/relay.py deploy`, then `python3 relay/relay.py health`. Routes, heartbeats, and the admin
+Relay version: `RELAY_VERSION` stays `0.6.1` in v0.6.2 (no Worker redeploy needed when upgrading from v0.6.1; from older releases, minimal public `/health`, authenticated admin `health`, KV index keys eliminating cron `list()` ops, single retry on transient poller timeouts/5xx, `story_*` routes, 300s default webhook tolerance). Redeploy once after
+upgrading from pre-0.6.1: `python3 relay/relay.py deploy`, then `python3 relay/relay.py health`. Routes, heartbeats, and the admin
 key carry over and KV indexes auto-migrate on first run.
 
 ## v0.6.0: Minimum core contract, optional modules & fleet hardening
