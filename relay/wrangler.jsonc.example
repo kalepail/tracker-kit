@@ -1,0 +1,22 @@
+{
+  // Tail Slap. relay.py deploy fills this in for you (account_id, KV id, name; default name tail-slap) under /workspace/trackers/relay-deploy/.
+  // By hand: copy to wrangler.jsonc, fill account_id and the KV id, then deploy with YOUR Cloudflare login.
+  "name": "tail-slap",
+  "account_id": "<your account id>",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-12",
+  // forwards always go over the public internet (also lets the routine URL be another Worker on this account)
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "workers_dev": true,
+  "vars": { "ALLOWED_MONITOR_IDS": "", "WEBHOOK_TOLERANCE_S": "300" },
+  // npx wrangler kv namespace create tail-slap-dedup
+  "kv_namespaces": [{ "binding": "DEDUP", "id": "<kv id>" }],
+  // every 10 min: heartbeat check (one relay.stale per silent episode) plus v0.5 schedules (run triggers, push pollers). One cron of the free plan's 5
+  "triggers": { "crons": ["*/10 * * * *"] },
+  "observability": { "enabled": true }
+  // Secrets via stdin, never in this file (relay.py secrets does this from env vars):
+  //   npx wrangler secret put PARALLEL_WEBHOOK_SECRET
+  //   npx wrangler secret put ROUTINE_WEBHOOK_URL
+  //   npx wrangler secret put ROUTINE_SENDER_KEY       (these two = the default route; optional in route mode)
+  //   npx wrangler secret put RELAY_ADMIN_KEY          (route mode; relay.py admin-key does this and keeps the 0600 file)
+}

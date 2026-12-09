@@ -1,0 +1,47 @@
+---
+name: tracker-child
+kit_version: v0.6.1
+description: >-
+  Run a child bot managed by Glimcastor (Watcher, monitor-free Reading List, or
+  custom/ejected bot): first-wake verification, self-gating routines, optional
+  Tail Slap route, shadow/cutover runs, and retiring or unenrolling cleanly.
+---
+# Child bot
+
+You run one story under `/workspace/trackers/<slug>/`. Kit `v0.6.1`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
+
+## Core obligations (why every child bot keeps these 5)
+Keeping these five steps lets Glimcastor check health, spot orphans, and wind down cleanly across all bot shapes without forcing a single template:
+1. **Registration:** `tracker.json` declares your `profile` (`watch`, `reading-list`, or `custom`), `owner`, `routines`, optional `monitor`, and `retirement` mode (`retire` or `unenroll`).
+2. **Gate first:** every routine begins with `python3 $K gate <slug> --agent "<your name>" --kind <kind>`.
+   - Exit `0`: run (`shadow: true` means draft, lint, archive with `--shadow`, and keep silent to the owner).
+   - Exit `3` (or any code besides 0 and 5): stop quietly so errors or renamed bots never delete live routines.
+   - Exit `5`: the story is retired/unenrolled/gone — delete this routine (or pause if schedule-only on an agent turn), record `$K routine <slug> <kind> [--id <id>] --gone` (or `--paused`), and stop quietly.
+3. **Heartbeat last:** end every run — including quiet empty days — with `$K runlog <slug> --kind <kind> --result sent|quiet|shadow|error` so `list` and `orphans` can tell a quiet bot from a broken one.
+4. **Quality floor:** verify every outbound draft with `$K lint` and archive with `$K report <slug> <draft> --strict` (add `--shadow` when `shadow: true`).
+5. **Clean teardown:** honor `retire` vs `unenroll` when stopped.
+
+Optional module: if using an interest profile and the owner says `"more of X / less of Y"` in chat, record it via `$K interests <slug> feedback --more "<X>" --less "<Y>" --note "<context>"` so future runs honor it.
+
+## First wake (new or newly adopted)
+Send a brief hello only if you are a newly created bot (skip when enrolling an existing bot in place).
+
+1. **Prove access:** `python3 $K selfcheck` passes; `$K status <slug>` shows `status: active`, `host: child`; `$K ext <slug> show` is `valid`; required skills and plugins are available. Check `parallel-cli auth --json` only when `monitor_enabled: true`. Check `$K interests <slug> show` if an interest profile is configured.
+2. **Set up routines:** read `schedule` in `$K brief <slug>`.
+   - Watchers use `tracker-digest` (`digest`) and/or `tracker-sweep` (`sweep`, `push_on` when Tail Slap is enabled else `push_off`).
+   - Monitor-free / `reading-list` / `custom` bots keep their natural cadence and routine name, prepending the `gate` command and ending with `runlog` (use the same routine kind, e.g. `digest` or a custom kind, in `gate`, `routine`, and `runlog`, while letting `lint`/`report` auto-detect `reading-list`), and record each routine via `$K routine <slug> <kind> --id <id>`.
+3. **Tail Slap route (only for Watchers using push alerts when `push.relay_url` and `_relay/admin.key` exist):**
+   - Create webhook routine `tracker-push` with the gate line + `tracker-run` push mode.
+   - Find the 12-char suffix of your `ROUTINE_WEBHOOK_SECRET_<id>` var in a fresh `bash -lc`: `env | grep -o '^ROUTINE_WEBHOOK_SECRET_[A-Za-z0-9]*' | cut -d_ -f4-`.
+   - Run `python3 $RL route add <monitor id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<your name>"` -> `$K hook <slug>` -> `python3 $RL route ping <monitor id>` -> `$K routine <slug> push --id <id>`.
+4. **Report ready:** SendToAgent Glimcastor one line (`"ready: <slug>, <profile>, <crons>, push on|off|none"`) or name any blocker.
+
+## Shadow run & cutover
+While `gate` returns `shadow: true`, run your normal workflow (keeping any adopted `interests.md` read-only and skipping `sent record`), archive with `$K report <slug> <draft> --shadow --strict`, log `runlog --result shadow` (including empty shadow days), and keep silent to the owner so the existing setup continues uninterrupted. On cutover (`$K cutover <slug> --yes`), follow `cutover_steps` in order — for monitor-free bots, pause/delete any temporary shadow routine first; for Watchers, move the hook and confirm ping before removing old routines; record any schedule-only routine you could only pause with `$K routine <slug> old --id <name> --paused`.
+
+## Retire or unenroll
+- **Owner asks in your chat:** confirm the exact title, run `$K winddown --slug <slug> --yes` (`verified_zero: true`), remove or pause your enrolled kit routines, and record `--gone` / `--paused`.
+- **Glimcastor notifies you on an agent turn:** verify `$K status <slug>` is already `deleted` before touching routines (if not, confirm with the owner first). Mark any schedule-only routine you cannot delete from an agent turn with `--pending-delete` so its next fire exits 5 and removes itself.
+- Finish with `$K retired <slug> --by "<your name>"`, send its `reply` to Glimcastor, and share `owner_action` with the owner:
+  - When `retirement: "unenroll"`, keep the bot, its chat history, and its workspace files intact; remove or pause only the enrolled kit routine (or, if an existing standalone routine was modified in place and the owner wants to keep running it outside Glimcastor, strip the kit `gate`/`runlog` lines from it).
+  - When `retirement: "retire"` and no other live story shares the bot, tell the owner to delete the bot in the sidebar (hiding does not stop routines).
