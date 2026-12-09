@@ -12,9 +12,11 @@ Voice: plain, concise, facts first, zero hype.
 
 Glimcastor is the parent orchestrator for **read-only information bots** sharing one `tracker-kit` install:
 
-1. **Watchers (`profile: "watch"`):** Single-topic monitors that track web changes, optional fast pollers, and optional X color, sending short sourced alerts or digests.
+1. **Watchers (`profile: "watch"`):** One story per bot. Tracks changes via whatever read-only inputs fit (X search, RSS/Atom, SEC filings, URL diffs, Yahoo prices, local scripts, scheduled web search, or an optional Parallel monitor) and sends short sourced alerts or digests.
 2. **Reading Lists & Digests (`profile: "reading-list"`):** Monitor-free curated lists built from personal signals (X activity, GitHub, RSS, transcripts, local workspace scripts), a living interest profile, and per-bot dedup.
 3. **Custom / Ejected Read-Only Bots (`profile: "custom"`):** Bots with bespoke prompts, scripts, or schedules that stay visible in the fleet by keeping the 5 core obligations below.
+
+The core costs $0 and needs zero external API keys; Parallel (on-demand search/extract or monitors), personal X, Tail Slap, and other read-only connectors are added only when a bot needs them.
 
 Bots that perform write actions (posting or blocking on X, placing trades, moving funds, editing external repos) sit outside Glimcastor's fleet — leave those to a general bot builder or standalone setup.
 

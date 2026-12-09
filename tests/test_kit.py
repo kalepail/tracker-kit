@@ -10,13 +10,13 @@ import json, os, time, py_compile, shutil, subprocess, sys, tempfile
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TK = os.path.join(KIT, "tracker.py")
-FILES = ["tracker.py", "xfilter.py", "sign_probe.py", "VERSION", "CHARTER.md", "relay/relay.py", "relay/src/index.ts", "relay/src/relay.ts", "relay/test/run.mjs",
+FILES = ["tracker.py", "xfilter.py", "sign_probe.py", "install.sh", "VERSION", "CHARTER.md", "relay/relay.py", "relay/src/index.ts", "relay/src/relay.ts", "relay/test/run.mjs",
          "relay/package.json", "relay/wrangler.jsonc.example", "templates/child-description.md", "templates/child-brief.md", "templates/adopt-brief.md", "templates/enroll-brief.md",
          "relay/src/sched.ts", "relay/src/xpoll.ts", "relay/test/sched.mjs", "templates/cutover-brief.md",
          "skills/tracker-onboarding.md", "skills/tracker-intake.md", "skills/tracker-child.md", "skills/tracker-run.md", "skills/tracker-report.md",
          "skills/tracker-customize.md", "skills/tracker-manage.md", "skills/tracker-kit.md", "skills/tracker-relay.md",
          "tests/v051_tests.py", "tests/v052_tests.py", "tests/v053_tests.py", "tests/v054_tests.py", "tests/v055_tests.py",
-         "tests/v060_tests.py", "tests/v060_daily_digest_parity.py", "sources/farside_btc.py", "sources/testdata_farside_btc.html"]
+         "tests/v060_tests.py", "tests/v060_daily_digest_parity.py", "tests/v070_tests.py", "sources/farside_btc.py", "sources/testdata_farside_btc.html"]
 results = []
 SECRET_NAMES = ["PARALLEL_WEBHOOK_SECRET", "ROUTINE_WEBHOOK_URL", "ROUTINE_SENDER_KEY"]
 
@@ -139,6 +139,11 @@ def selfcheck():
     # the relay keeps its own version (bumped only when the Worker changes); it can't be newer than the kit
     num = lambda x: tuple(int(n) for n in x.lstrip("v").split(".")) if x and all(n.isdigit() for n in x.lstrip("v").split(".")) else None
     check("relay RELAY_VERSION is set and not newer than VERSION", num(rv) is not None and num(v) is not None and num(rv) <= num(v), f"{rv} vs {v}")
+    ish = os.path.join(KIT, "install.sh")
+    if os.path.isfile(ish):
+        import re as _re_ish
+        m_tag = _re_ish.search(r'(?m)^TAG="\$\{1:-(v\d+\.\d+\.\d+)\}"', open(ish).read())
+        check("install.sh default TAG matches VERSION", bool(m_tag and m_tag.group(1) == v), f"{m_tag.group(1) if m_tag else 'missing'} vs {v}")
     sdir = os.path.join(KIT, "skills")
     if os.path.isdir(sdir):
         import re as _re
@@ -290,6 +295,7 @@ def full():
     import v055_tests; v055_tests.run(check, Env, TK)
     import v060_tests; v060_tests.run(check, Env, TK)
     import v060_daily_digest_parity; v060_daily_digest_parity.run(check, Env, TK)
+    import v070_tests; v070_tests.run(check, Env, TK)
     relay_cli()
     install_test()
 
@@ -339,7 +345,7 @@ def cleanup():
         check("gate: active story -> exit 0 run", g("wk")[0] == 0)
         R("status", "wk", "paused"); check("gate: paused -> exit 3 skip", g("wk")[0] == 3); R("status", "wk", "active")
         check("gate: unknown slug (folder gone) -> exit 5 delete_routine", g("nope")[0] == 5 and g("nope")[1]["action"] == "delete_routine")
-        R("new", "nomon", "--title", "No monitor", "--affects", "a", "--mode", "event")
+        R("new", "nomon", "--title", "No monitor", "--affects", "a", "--mode", "event", "--monitor")
         check("gate: no monitor yet -> exit 3", g("nomon")[0] == 3)
         R("set", "wk", 'owner={"agent_id":"ag_wk","agent_name":"Weekly thing Watch"}')
         check("gate --agent: the owning bot runs", g("wk", "--agent", "Weekly thing Watch")[0] == 0)

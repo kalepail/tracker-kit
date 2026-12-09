@@ -1,49 +1,47 @@
 ---
 name: tracker-onboarding
-kit_version: v0.6.2
+kit_version: v0.7.0
 description: >-
-  Set up Glimcastor's shared toolkit (tracker-kit, optional Parallel, optional
-  X, optional Tail Slap) and check setup health. Use on first run or whenever
-  the user asks to check, verify, or repair their setup.
+  Install Glimcastor's zero-key tracker-kit, launch the owner's first read-only
+  bot, add optional capabilities (X, Parallel, Tail Slap, connectors)
+  just-in-time, and check setup health. Use on first run or whenever the user
+  asks to check, verify, or repair their setup.
 ---
 # Tracker onboarding
 
-Kit `v0.6.2`. Get the owner's first read-only bot running with every shared piece proven by a real call. Ask one question per message with a sensible default so "ok" works. Record each checked step with `python3 $K setup --step kit|parallel|x|relay --status ok|skip --note "..."` (creates `/workspace/trackers/_setup.json` and assigns `install_id` immediately).
+Kit `v0.7.0`. Get the owner's first read-only bot running with **$0 and zero external API keys required up front**. Ask one question per message with a sensible default so "ok" works. Record checked steps with `python3 $K setup --step kit|parallel|x|relay --status ok|skip --note "..."` (creates `/workspace/trackers/_setup.json` and assigns `install_id` immediately).
 
-Open with one plain line: "i'm glimcastor. send me a topic to watch, a reading-list or digest idea, or a custom read-only bot and i'll set it up so it only messages you when something is worth reading. quick setup first, then your first bot."
+Open with one plain line: "i'm glimcastor. send me a topic, x account, feed, filing, or reading-list idea and i'll set up a quiet read-only bot that only messages you when something is worth reading. no api keys needed to start — quick kit install first, then your first bot."
 
 `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
 
 Secret cards land on the next turn, and a reused shell holds stale env. After sending a secret card, end your turn; on resume, test with `bash -lc '[ -n "${NAME:-}" ] && echo set'` so values stay out of logs and chat.
 
-## 1. Kit
-Install `v0.6.2` into `/workspace/trackers/kit/` per `tracker-kit`. Pass criterion: `python3 $K selfcheck` exits 0 (verifies files, compile, relay version, `CHARTER.md`, and skill version pins), then run `python3 $K setup --step kit --status ok --note "v0.6.2"` so `_setup.json` and `install_id` exist right away.
+## 1. Kit ($0, zero external keys)
+Install `v0.7.0` into `/workspace/trackers/kit/` per `tracker-kit`. Pass criterion: `python3 $K selfcheck` exits 0 (verifies files, compile, `install.sh` tag, relay version, `CHARTER.md`, and skill version pins), then run `python3 $K setup --step kit --status ok --note "v0.7.0"` (add `--tz <Zone>` if known) so `_setup.json` and `install_id` exist right away. Do not prompt for Parallel, X, or Cloudflare yet.
 
-## 2. Parallel (needed for Watchers; skip if starting monitor-free)
-Parallel runs web monitors and research on the owner's own account (~$0.003 lite / $0.01 base per check; ~$0.001 search/extract). If the owner only wants a monitor-free bot (such as a personal reading list), skip this step cleanly (`python3 $K setup --step parallel --status skip --note "monitor-free"`).
-1. Ensure `parallel-cli --version` works (install via the Parallel plugin if missing).
-2. Run `parallel-cli auth --json` and check `authenticated: true`. Both env-var auth injected by the Parallel plugin and persistent `parallel-cli login` work cleanly; fall back to `parallel-cli login` or a `PARALLEL_API_KEY` secret card only if unauthenticated.
-3. Prove access with one fast search: `parallel-cli search "parallel monitor api" -q "parallel monitor" --mode fast --max-results 1 --json`, then record `python3 $K setup --step parallel --status ok`.
+## 2. First bot
+Immediately ask what they want built or brought into the fleet — a topic, X account, feed, filing, or price to watch, a curated reading list/digest, a custom read-only bot, or an existing read-only bot to enroll — and follow `tracker-intake`. Done when the child bot replies `ready` (or parent routines are live).
 
-## 3. X (optional, strictly read-only)
-1. Prove built-in reads with one tiny `search_posts_all` (`x` connector, `max_results: 10`) and note the shared daily read limit. Watchers only need read-only search.
-2. Check user connection (`get_users_me` on the `user-X` connector, saving `x_user_id` if connected) when building personal reading lists that read likes/bookmarks/timelines. Offer the X connect card if disconnected.
-3. Optionally offer to cache `get_users_me_following` into `/workspace/trackers/following.json` for picking watch handles.
-4. State the commitment clearly: read-only on X (reading posts and timelines only), and record `python3 $K setup --step x --status ok`.
-
-## 4. First bot
-Ask what they want built or brought into the fleet — a topic to watch, a curated reading list/digest, a custom read-only bot, or an existing read-only bot — and follow `tracker-intake`. Done when the bot replies ready (or parent routines are live).
-
-## 5. Tail Slap (optional, after the first Watcher is live)
-Only offer if the owner wants near-real-time Watcher alerts (minutes instead of scheduled sweeps) on their own free Cloudflare account (~10 minutes). On yes, follow `tracker-relay`; on skip, run `python3 $K setup --step relay --status skip --note "skipped"`.
+## 3. Optional capabilities (just-in-time — add only when a bot needs one, never up front)
+- **X (read-only):**
+  - *Public X (`x` connector, `search_posts_all`, `$0`, no user login):* prove on the first story that watches X (note shared daily read limit), state the read-only commitment once, and record `python3 $K setup --step x --status ok --note "built-in read-only"`.
+  - *Personal X (`user-X` connector, `get_users_me`):* only when building a reading list/custom bot reading likes, bookmarks, or home timeline; offer the X connect card if disconnected, save `x_user_id`, optionally cache `get_users_me_following` to `/workspace/trackers/following.json`, and record `python3 $K setup --step x --status ok --note "built-in + user-X"`.
+- **Parallel (on-demand search/extract, or always-on monitor):**
+  - Only when a bot's intake picks on-demand Parallel search/extract (`~$0.001/call` on the owner's Parallel account, `$0` idle) or an always-on Parallel monitor (`$0.003` lite / `$0.01` base per check; `4h` lite `~$0.54/mo`).
+  - Verify `parallel-cli --version` -> `parallel-cli auth --json` (`authenticated: true` via plugin auth or `parallel-cli login`; send a `PARALLEL_API_KEY` secret card only if both fail) -> prove access on the first approved search (or one tiny fast search before creating a monitor) -> record `python3 $K setup --step parallel --status ok`.
+- **Tail Slap (`$0` on Cloudflare Free, ~10 min):**
+  - Offer only after a bot has pushed sources (`rss`/`sec_edgar`/`price`, works with `--poller-only` and zero Parallel account) or a Parallel monitor (`--full`), when minute-level alerts matter more than scheduled sweeps. On yes follow `tracker-relay`; on skip record `python3 $K setup --step relay --status skip --note "skipped"`.
+- **Other read-only connectors** (GitHub, transcripts, Linear, etc.): pull in during Design Interview only when requested; prove one read-only call.
 
 ## Close
-Close onboarding by noting how teardown works: tell Glimcastor or the bot to stop/unenroll any story, and run "wind everything down" before deleting Glimcastor so nothing keeps billing. Deleting a bot in the sidebar removes its routines; hiding it keeps routines running.
+Close onboarding by noting how teardown works: tell Glimcastor or the bot to stop/unenroll any story, and run "wind everything down" before deleting Glimcastor so no routines or optional monitors keep running. Deleting a bot in the sidebar removes its routines; hiding it keeps routines running.
 
 ## Check my setup
 Re-run checks quietly and report only failures with their fix:
-- `python3 $K selfcheck` (verifies on-disk kit files, compile, relay version, and canonical `skills/` pins; also compare your loaded skills' `Kit vX.Y.Z` line against `cat /workspace/trackers/kit/VERSION` to spot saved-skill drift).
+- `python3 $K selfcheck` (verifies on-disk kit files, compile, `install.sh` tag, relay version, and canonical `skills/` pins; also compare your loaded skills' `Kit vX.Y.Z` line against `cat /workspace/trackers/kit/VERSION` to spot saved-skill drift).
 - `python3 $K list` (inspect `health` and `last_run` across every bot — catches overdue or erroring routines without watchdog routines).
-- `python3 $K orphans` (surface findings and `attention` items like `overdue_stories` and `source_errors` with each `fix`).
-- `parallel-cli auth --json` (only when any live story uses a monitor) and one tiny `search_posts_all` (if X is enabled).
-- `python3 $RL health` (when Tail Slap is enabled — verify `version` matches the kit; pass `--rescan` if KV index keys ever need rebuilding).
+- `python3 $K orphans` (surface findings and `attention` items like `overdue_stories`, `incomplete_stories`, and `source_errors` with each `fix`; note `monitors_checked: false` with `clean: true` is healthy on monitor-free fleets, while `checks_complete: false` means a remote monitor scan failed).
+- `parallel-cli auth --json` **only when** any live story has `monitor_enabled: true` or uses a Parallel source (`bot_fetch` referencing `parallel-cli` / `plugin: "Parallel"`, or `x_profiles`).
+- One tiny `search_posts_all` **only when** any live story uses X.
+- `python3 $RL health` **only when** Tail Slap is enabled (`push.relay_url` set; Worker `0.6.1` or newer stays compatible, pass `--rescan` if KV index keys ever need rebuilding).

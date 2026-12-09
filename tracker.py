@@ -9,11 +9,11 @@ Layout: $TRACKERS_DIR (default /workspace/trackers)/<slug>/
   reports/       every report that was sent, as markdown
 
 Commands (all print JSON unless noted):
-  new SLUG --title T --affects "why it matters to the user" --mode event|scheduled|both [--every-days N --hour H --weekday D]
-      [--host parent|child] [--intake-text S | --intake-url U]
-                                   --weekday: mon..sun or 0-6 with Monday=0 (Python's numbering; `brief` prints the cron
-                                   form, where Monday=1). --host: who will run it (default parent = Glimcastor).
-                                   Mode both = alerts as news lands plus a scheduled digest that recaps them.
+  new SLUG --title T --affects "why it matters to the user" --mode event|scheduled|both [--profile watch|reading-list|custom]
+      [--monitor] [--every-days N --hour H --weekday D] [--host parent|child] [--intake-text S | --intake-url U]
+                                   monitor-free by default (pass --monitor to opt into a Parallel monitor). --weekday:
+                                   mon..sun or 0-6 with Monday=0 (Python's numbering; `brief` prints cron where Monday=1).
+                                   --host: who will run it (default parent = Glimcastor). Mode both = alerts + recap digest.
   adopt SLUG --monitor ID --agent-id ID --agent-name NAME --title T --affects A [--mode ...] [--baseline now|none]
       [--baseline-from FILE] [--old-routine NAME]... [--old-worker NAME] [--parallel-days N | --no-shadow] [--ext JSON|@file]
       [--trigger HOURS [--trigger-days D] [--trigger-minute M]] [--dry-run]
@@ -37,15 +37,15 @@ Commands (all print JSON unless noted):
                                    Hard floor no extension removes: every fact has an opened source; never trade or
                                    move money; X stays read-only.
   source run SLUG [--name N] [--force] | record SLUG NAME JSON | list SLUG
-                                   extra sources beyond the monitor. run: fetch due url/rss/sec_edgar/command sources and
-                                   queue new items as events (ids src:<name>:...; mark them like monitor events), list the
-                                   bot-run ones (x_search, price) that are due. record: dedup and queue items the bot fetched;
-                                   for price, flags a move of threshold_pct+ vs the last alerted price. First run baselines.
+                                   story inputs (url/rss/sec_edgar/command/price/x_search/x_profiles/bot_fetch). run: fetch
+                                   due kit sources and queue new items as events (ids src:<name>:...; mark them like any
+                                   event), list due bot-run sources (x_search, bot_fetch, non-Yahoo price). record: dedup and
+                                   queue items the bot fetched; for price, flags moves of threshold_pct+ vs last alert.
   hours SLUG show | set [--window 07:00-23:00] [--tz Z] [--days mon-fri] [--quiet hold|send] [--night-frequency 12h|none]
              | off | apply [--dry-run]
-                                   active hours. Outside the window: no stale notices; hold = sweep/push gates skip (the first
-                                   sweep after the window opens catches up), send = alerts still go out. Parallel can't pause
-                                   a monitor by the hour: night_frequency slows it outside the window (the sweep gate switches it).
+                                   active hours. Outside the window: hold = sweep/push gates skip (the first sweep after the
+                                   window opens catches up), send = alerts still go out. Monitor-only: no stale notices at
+                                   night; --night-frequency slows a Parallel monitor outside the window (switched on sweep).
   digest SLUG                      what a digest covers since the last one: already alerted (recap, don't re-alert), held, pending
   set SLUG KEY=JSON ...            set config keys (dotted paths ok: monitor.id='"monitor_x"')
   events SLUG [--limit 100]        new detected events since the cursor (pages newest-first until a seen id),
@@ -149,7 +149,7 @@ def sweep_crons(c):
     if not ah: return {"push_on": "0 9 * * *", "push_off": "0 9,12,21 * * *", "zone": local_zone_name()}
     s_, e_ = mins(ah["start"]), mins(ah["end"]) % 1440; mm = s_ % 60
     inside = lambda h: (s_ <= h * 60 + mm < (e_ or 1440)) if s_ < (e_ or 1440) else (h * 60 + mm >= s_ or h * 60 + mm < e_)
-    hold = ah.get("quiet_alerts", "hold") == "hold"; night = bool(ah.get("night_frequency"))
+    hold = ah.get("quiet_alerts", "hold") == "hold"; night = bool(ah.get("night_frequency")) and monitor_enabled(c)
     extra = [s_ // 60] + ([e_ // 60] if night else [])
     span = (e_ - s_) % 1440 or 1440
     mid = (s_ + span // 2) // 60 % 24
@@ -222,7 +222,7 @@ def retirement_mode(c):
     return r.get("mode") if isinstance(r, dict) and r.get("mode") in RETIRE_MODES else "retire"
 
 def is_custom_kinds(c):
-    return profile_of(c) in ("reading-list", "custom") or not monitor_enabled(c)
+    return profile_of(c) in ("reading-list", "custom")
 
 def norm_kind(k, c=None):
     n = kind_key(k)
@@ -447,7 +447,12 @@ def cmd_new(a):
     minute = getattr(a, "minute", 0) or 0
     if not 0 <= minute <= 59: die("--minute must be 0-59")
     prof = getattr(a, "profile", "watch") or "watch"
-    no_mon = bool(getattr(a, "no_monitor", False)) or prof == "reading-list"
+    want_mon = bool(getattr(a, "monitor", False))
+    no_mon_flag = bool(getattr(a, "no_monitor", False))
+    if want_mon and no_mon_flag: die("cannot pass both --monitor and --no-monitor")
+    if want_mon and prof == "reading-list":
+        die("--monitor is not allowed with --profile reading-list (use --profile watch or custom)")
+    no_mon = not want_mon
     ret_mode = getattr(a, "retirement", None) or "retire"
     rep_kind = getattr(a, "report_kind", None)
     if rep_kind == "reading-list" and prof == "watch":
@@ -487,7 +492,9 @@ def cmd_new(a):
 
 def setpath(obj, dotted, val):
     keys = dotted.split("."); cur = obj
-    for k in keys[:-1]: cur = cur.setdefault(k, {})
+    for k in keys[:-1]:
+        if not isinstance(cur.get(k), dict): cur[k] = {}
+        cur = cur[k]
     cur[keys[-1]] = val
 
 def cmd_set(a):
@@ -524,15 +531,28 @@ def cmd_set(a):
                 if sub == "weekday" and val is not None and (isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= 6):
                     die("schedule.weekday must be an integer 0-6 (Monday=0) or null")
                 if c.get("schedule") is None: c["schedule"] = {"every_days": 1, "hour": 8, "weekday": None}
+            old_mid = (c.get("monitor") or {}).get("id")
+            if k == "monitor" and old_mid and (val is None or (isinstance(val, dict) and (val.get("enabled") is False or not val.get("id")))):
+                die(f"{a.slug} still tracks Parallel monitor {old_mid}: cancel it first (parallel-cli monitor cancel {old_mid}), then `set {a.slug} monitor.id=null monitor=null`; otherwise it keeps billing where `orphans` can't see it")
+            if k == "monitor.enabled" and val is False and old_mid:
+                die(f"{a.slug} still tracks Parallel monitor {old_mid}: cancel it first (parallel-cli monitor cancel {old_mid}), then `set {a.slug} monitor.id=null monitor=null`; otherwise it keeps billing where `orphans` can't see it")
+            if k.startswith("monitor.") and not isinstance(c.get("monitor"), dict):
+                if val is None or (k == "monitor.enabled" and val is False): continue
+                c["monitor"] = {"id": None, "query": None, "frequency": None, "processor": "lite"}
             setpath(c, k, val)
     mutate(a.slug, f); out({"ok": True})
 
 def cli_json(args):
-    r = subprocess.run([CLI, *args, "--json"], capture_output=True, text=True, timeout=120)
+    try:
+        r = subprocess.run([CLI, *args, "--json"], capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
+        die(f"parallel-cli {' '.join(args[:2])} failed: {scrub(str(e))[:400]}", 4)
     if r.returncode != 0:
-        die(f"parallel-cli {' '.join(args[:2])} failed: {(r.stderr or r.stdout).strip()[:400]}", 4)
+        die(f"parallel-cli {' '.join(args[:2])} failed: {scrub((r.stderr or r.stdout).strip())[:400]}", 4)
     i = r.stdout.find("{")
-    return json.loads(r.stdout[i:])
+    if i < 0: die(f"parallel-cli {' '.join(args[:2])} returned non-JSON: {scrub(r.stdout.strip())[:200]}", 4)
+    try: return json.loads(r.stdout[i:])
+    except ValueError as e: die(f"parallel-cli {' '.join(args[:2])} returned bad JSON: {e}", 4)
 
 def cli_try(args):
     """cli_json that returns None on any failure instead of exiting (for best-effort second opinions)."""
@@ -895,16 +915,23 @@ def cmd_status(a):
              **({"interest_profile": interest_file(a.slug, c)} if c.get("interest_profile") else {}),
              **({"dedup": c["dedup"]} if c.get("dedup") else {}),
              **({"adopted": c["adopted"], "shadow": shadow_on(c)} if c.get("adopted") else {})}); return
+    had_mon = monitor_enabled(c) or bool((c.get("monitor") or {}).get("id"))
     if c.get("status") == "deleted" and a.value != "deleted" and not a.reopen:
-        die(f"{a.slug} is retired: its monitor was cancelled and its routines removed themselves. Start a new story through "
-            f"tracker-intake, or pass --reopen to bring this folder back (then rebuild its monitor and routines)")
+        if had_mon:
+            die(f"{a.slug} is retired: its monitor was cancelled and its routines removed themselves. Start a new story through "
+                f"tracker-intake, or pass --reopen to bring this folder back (then rebuild its monitor and routines)")
+        die(f"{a.slug} is retired: its routines removed themselves. Start a new story through "
+            f"tracker-intake, or pass --reopen to bring this folder back (then rebuild its routines)")
     warn = []
     def f(c):
         prev = c.get("status"); c["status"] = a.value
         if prev == "deleted" and a.value != "deleted":
             o = c.setdefault("owner", {})
             for k in ("retired_at", "retired_by", "leftover"): o.pop(k, None)
-            warn.append("reopened: the old monitor is cancelled; create a new one (tracker-manage 'edit what it watches') and new routines")
+            if monitor_enabled(c) or (c.get("monitor") or {}).get("id"):
+                warn.append("reopened: the old monitor is cancelled; create a new one (tracker-manage 'edit what it watches') and new routines")
+            else:
+                warn.append("reopened: create new routines (tracker-child)")
             if o.get("bot_deleted_at"): warn.append("its story bot was deleted: give it a new bot (tracker-intake) or set host='\"parent\"'")
     c, _ = mutate(a.slug, f); log_line(a.slug, f"status -> {a.value}" + (" (reopened)" if warn else ""))
     mid = (c.get("monitor") or {}).get("id")
@@ -944,13 +971,25 @@ def cmd_opened(a):
         save(p(a.slug, "state.json"), s); n_open = len(s["opened"])
     out({"ok": True, "opened_recent": n_open})
 
-def xfilter_args(slug, query):
-    c = cfg(slug); x = c.get("x") or {}
+def _x_source_for_query(c, query):
+    q = str(query or "")
+    if not q.startswith("src-"): return None
+    name = q[4:]
+    for s_ in ext_of(c).get("sources") or []:
+        if isinstance(s_, dict) and s_.get("type") == "x_search" and s_.get("name") == name:
+            return s_
+    return None
+
+def xfilter_args(slug, query, escape_kw=True):
+    c = cfg(slug); x = c.get("x") or {}; src = _x_source_for_query(c, query)
     args = ["--state", p(slug, "x-state.json"), "--query", query]
-    keep = list(dict.fromkeys((x.get("keep") or []) + (x.get("watch") or [])))
+    raw_keep = ((src.get("keep") or []) if src else []) + (x.get("keep") or []) + (x.get("watch") or [])
+    keep = list(dict.fromkeys(str(h).strip().lstrip("@") for h in raw_keep if str(h).strip().lstrip("@")))
     if keep: args += ["--keep", ",".join(keep)]
-    if x.get("keywords"): args += ["--kw", "|".join(re_escape_words(x["keywords"]))]
-    args += ["--min-likes", str(x.get("min_likes", 50))]
+    if x.get("keywords"):
+        args += ["--kw", "|".join(re_escape_words(x["keywords"]) if escape_kw else x["keywords"])]
+    ml = src["min_likes"] if (src and src.get("min_likes") is not None) else x.get("min_likes", 50)
+    args += ["--min-likes", str(ml)]
     return args
 
 def re_escape_words(words):
@@ -966,12 +1005,7 @@ def cmd_xfilter(a):
     sys.stdout.write(r.stdout); sys.stderr.write(r.stderr); sys.exit(r.returncode)
 
 def cmd_xargs(a):
-    c = cfg(a.slug); x = c.get("x") or {}
-    args = ["--state", p(a.slug, "x-state.json"), "--query", a.query]
-    keep = list(dict.fromkeys((x.get("keep") or []) + (x.get("watch") or [])))
-    if keep: args += ["--keep", ",".join(keep)]
-    if x.get("keywords"): args += ["--kw", "|".join(x["keywords"])]
-    args += ["--min-likes", str(x.get("min_likes", 50))]
+    args = xfilter_args(a.slug, a.query, escape_kw=False)
     print(" ".join(json.dumps(v) if " " in v or "|" in v else v for v in args))
 
 BANNED = ["game-changer", "game changer", "significant", "major", "huge", "finally", "exciting", "groundbreaking",
@@ -1043,7 +1077,7 @@ def lint_text(slug, c, s, text, explicit_kind=None):
             for u in re.findall(r"https?://[^\s)\]>]+", text):
                 u2 = u.rstrip("/.,")
                 if X_URL_RE.match(u2): continue
-                if u2 not in opened: problems.append(f"link not opened this run (run `opened` after extracting it): {u2}")
+                if u2 not in opened: problems.append(f"link not opened this run (open the page first, then run `opened`): {u2}")
         advice = [w for w in ADVICE if w not in allow]
         item_count = 0; no_framing = rep.get("no_framing", True)
         for line in lines:
@@ -1092,11 +1126,13 @@ def lint_text(slug, c, s, text, explicit_kind=None):
 
     since = s.get("last_digest_at") or (s.get("last_report_at") if c.get("mode") == "scheduled" else None)
     recap = alerted_urls(s, since) if kind == "digest" and c.get("mode") == "both" else set()
+    recap_keys = set().union(*(link_keys(u) for u in recap)) if recap else set()
     opened = set(s.get("opened", {})) | recap
     for u in re.findall(r"https?://[^\s)\]>]+", text):
         u2 = u.rstrip("/.,")
         if X_URL_RE.match(u2): continue
-        if u2 not in opened: problems.append(f"link not opened this run (run `opened` after extracting it): {u2}")
+        if u2 not in opened and not (recap_keys and (link_keys(u2) & recap_keys)):
+            problems.append(f"link not opened this run (open the page first, then run `opened`): {u2}")
     secs = sec_cfgs(rep); custom = {x["name"]: x for x in secs}
     fact_secs = {"what changed", "already sent"} | {n for n, x in custom.items() if x["facts"]}
     known = {"what changed", "on x", "already sent"} | set(custom)
@@ -1121,8 +1157,9 @@ def lint_text(slug, c, s, text, explicit_kind=None):
                 problems.append(f"X-only fact in '{section}' (corroborate with an opened web source, or attribute an official account as 'per @handle'): {line.strip()[:80]}")
         if section == "what changed" and recap:
             for u in re.findall(r"https?://[^\s)\]>]+", line):
-                if u.rstrip("/.,") in recap:
-                    problems.append(f"re-alert: {u.rstrip('/.,')} already went out in an alert since the last digest; give it one line under 'already sent', not 'what changed'")
+                u2 = u.rstrip("/.,")
+                if u2 in recap or (recap_keys and (link_keys(u2) & recap_keys)):
+                    problems.append(f"re-alert: {u2} already went out in an alert since the last digest; give it one line under 'already sent', not 'what changed'")
     labels = [x.lower() for x in (sig or {}).get("labels") or []]
     advice = [w for w in ADVICE if w not in allow and w not in labels]
     for i, line in enumerate(lines):
@@ -1337,7 +1374,8 @@ def repeats(slug, c, s, text, known=("what changed", "on x", "already sent")):
         if h in known or h.startswith("why it matters"): section = h; continue
         if section != "what changed" or not re.match(r"^\s*[-*] ", line): continue
         raw_links = [u.rstrip("/.,") for u in re.findall(r"https?://[^\s)\]>]+", line)]
-        links = [u for u in raw_links if not X_URL_RE.match(u)]
+        web_links = [u for u in raw_links if not X_URL_RE.match(u)]
+        links = web_links or raw_links
         if not links: continue
         hit_at = lambda idx: [next((idx[k]["at"] for k in link_keys(u) if k in idx), None) for u in links]
         own_hits = hit_at(own)
@@ -1549,11 +1587,50 @@ def cmd_hook(a):
 KIT_DIR = os.path.dirname(os.path.abspath(__file__))
 RELAY_PY = os.path.join(KIT_DIR, "relay", "relay.py")
 
+def watch_shaped(c):
+    """Watch stories get the Watch brief and name with or without a Parallel monitor; reading lists and custom bots enroll."""
+    return monitor_enabled(c) or profile_of(c) == "watch"
+
+def default_routine_kind(c):
+    if profile_of(c) == "reading-list": return "digest"
+    if has_alerts(c) and not has_digest(c): return "sweep"
+    if has_digest(c): return "digest"
+    return "sweep" if profile_of(c) == "watch" else "run"
+
+def uses_parallel_cli(c):
+    if monitor_enabled(c): return True
+    e = ext_of(c)
+    for pl in e.get("plugins") or []:
+        name = pl.get("name") if isinstance(pl, dict) else pl
+        if str(name or "").strip().lower() == "parallel": return True
+    for s_ in e.get("sources") or []:
+        if not isinstance(s_, dict) or not s_.get("enabled", True): continue
+        if s_.get("type") == "x_profiles": return True
+        if str(s_.get("plugin") or "").strip().lower() == "parallel": return True
+        if "parallel-cli" in str(s_.get("how") or "").lower(): return True
+    return False
+
+def uses_x(c):
+    x = c.get("x") or {}
+    if any(x.get(k) for k in ("keep", "watch", "keywords")): return True
+    for s_ in ext_of(c).get("sources") or []:
+        if isinstance(s_, dict) and s_.get("enabled", True) and s_.get("type") in ("x_search", "x_profiles"): return True
+    return False
+
+def route_id_of(c, slug=None):
+    mid = (c.get("monitor") or {}).get("id")
+    if mid: return mid
+    return f"story_{slug or c.get('slug')}" if not monitor_enabled(c) else "<monitor_id>"
+
 def render(name, c):
     with open(os.path.join(KIT_DIR, "templates", name)) as f: t = f.read()
     si = schedule_info(c); when = si["when"]; sw = si.get("sweep_cron") or {}
-    sweep_line = (f"routine tracker-sweep (kind sweep), cron `{sw.get('push_on')}` with Tail Slap on (one backstop sweep), else `{sw.get('push_off')}` (three a day), in {sw.get('zone')}"
-                  + ("; it starts when the active hours open, so held alerts go out then" if (ah_of(c) or {}).get("quiet_alerts", "hold") == "hold" and ah_of(c) else ""))
+    hold_note = "; it starts when the active hours open, so held alerts go out then" if (ah_of(c) or {}).get("quiet_alerts", "hold") == "hold" and ah_of(c) else ""
+    srcs = [x for x in (ext_of(c).get("sources") or []) if isinstance(x, dict) and x.get("enabled", True)]
+    if not monitor_enabled(c) and not (srcs and all(x.get("push") for x in srcs)):   # some news only arrives on a sweep
+        sweep_line = f"routine tracker-sweep (kind sweep), cron `{sw.get('push_off')}` in {sw.get('zone')} (sources without `push` only run on a sweep, so use this cron even when Tail Slap is on{hold_note})"
+    else:
+        sweep_line = (f"routine tracker-sweep (kind sweep), cron `{sw.get('push_on')}` with Tail Slap on (one backstop sweep), else `{sw.get('push_off')}` (three a day), in {sw.get('zone')}" + hold_note)
     digest_line = f"routine tracker-digest (kind digest), cron `{si['cron']}` in the owner's zone ({si['cron_note']})" if si["cron"] else None
     cron_line = "; and ".join(x for x in [digest_line, sweep_line if has_alerts(c) else None] if x)
     m = c.get("monitor") or {}; ad = c.get("adopted") or {}; e = ext_of(c); dd = c.get("dedup") or {}
@@ -1561,10 +1638,28 @@ def render(name, c):
     for x in dd.get("read_from") or []:
         if isinstance(x, str): rf_list.append(x)
         elif isinstance(x, dict) and x.get("slug"): rf_list.append(f"{x['slug']} ({x.get('days', 7)}d)")
+    if monitor_enabled(c):
+        monitor_line = f"the monitor {m.get('id') or '(not created yet)'} ({m.get('frequency') or '(not set)'})"
+        watch_scope = f" and its Parallel monitor ({m.get('id') or '(not created yet)'}). I read the web and X,"
+        access_line = "kit selfcheck, Parallel auth, one built-in X search"
+        push_step = "If Tail Slap is on, register your route and ping it."
+    else:
+        monitor_line = "no Parallel monitor (news comes from the sources below)"
+        watch_scope = " (monitor-free). I read only my declared sources,"
+        acc = ["kit selfcheck"]
+        if uses_parallel_cli(c): acc.append("Parallel auth")
+        if uses_x(c): acc.append("one built-in X search")
+        access_line = ", ".join(acc)
+        if relay_sched(c).get("pollers"):
+            push_step = f"If Tail Slap is on, register your route (`story_{c['slug']}`), ask {parent_agent_name()} to apply pollers (`tracker.py relay {c['slug']} apply`), and ping it."
+        else:
+            push_step = "No Tail Slap route needed (this story runs on its scheduled routines)."
+    rk = default_routine_kind(c)
     vals = {"title": c["title"], "slug": c["slug"], "affects": (c.get("affects_you") or "").strip().rstrip("."), "when": when,
             "profile": profile_of(c), "retirement_mode": retirement_mode(c),
             "monitor_id": m.get("id") or ("(none — monitor-free)" if not monitor_enabled(c) else "(not created yet)"),
             "frequency": m.get("frequency") or ("(none)" if not monitor_enabled(c) else "(not set)"),
+            "monitor_line": monitor_line, "watch_scope": watch_scope, "access_line": access_line, "push_step": push_step,
             "interest_file": interest_file(c["slug"], c) if c.get("interest_profile") else "(none)",
             "sent_file": sent_log_path(c["slug"], c),
             "read_from": ", ".join(rf_list) or "none",
@@ -1573,8 +1668,8 @@ def render(name, c):
             "noise": "; ".join((c.get("bar") or {}).get("noise") or []) or "(see tracker.json)", "trackers_dir": ROOT,
             "cron_line": cron_line, "hours_line": "Active hours: " + hours_text(ah_of(c)) + "." if ah_of(c) else "Active hours: none (around the clock).",
             "ext_block": ext_render(c), "mode": c.get("mode") or "event", "agent_name": (c.get("owner") or {}).get("agent_name") or default_bot_name(c),
-            "routine_kind": "digest" if (profile_of(c) == "reading-list" or si.get("cron")) else "run",
-            "routine_line": f"Routine: {digest_line}.\n" if digest_line else "",
+            "routine_kind": rk,
+            "routine_line": (f"Routines: {cron_line}.\n" if profile_of(c) == "watch" and cron_line else f"Routine: {digest_line}.\n" if digest_line else ""),
             "interests_bullet": (f"- Living interests (`{interest_file(c['slug'], c)}`): read via `tracker.py interests {c['slug']} show`; refresh active threads with `interests update --file <md>` (owner feedback preserved) and record chat preferences with `interests feedback --more/--less`. During shadow mode, keep adopted `interests.md` read-only.\n"
                                  if c.get("interest_profile") else ""),
             "old_routines": ", ".join(ad.get("old_routines") or []) or "your old routines", "old_worker": ad.get("old_worker") or "(none recorded)",
@@ -1599,11 +1694,11 @@ def watch_name(title):
     return base if base.lower().endswith(" watch") else f"{base} Watch"
 
 def default_bot_name(c):
-    return (c["title"] if not monitor_enabled(c) else watch_name(c["title"]))[:60]
+    return (watch_name(c["title"]) if watch_shaped(c) else c["title"])[:60]
 
 def cmd_brief(a):
     c = cfg(a.slug)
-    if not monitor_enabled(c):
+    if not watch_shaped(c):
         fl = "; ".join(hard_floor_for(c))
         job = (c.get("affects_you") or c["title"]).strip().rstrip(".")
         when_s = schedule_info(c)["when"]
@@ -1615,7 +1710,7 @@ def cmd_brief(a):
                 f"Hard floor: {fl}.")
     else:
         desc = render("child-description.md", c).strip()
-    brief_tpl = "enroll-brief.md" if not monitor_enabled(c) else "child-brief.md"
+    brief_tpl = "child-brief.md" if watch_shaped(c) else "enroll-brief.md"
     adopt_tpl = "enroll-brief.md" if not monitor_enabled(c) else "adopt-brief.md"
     out({"name": default_bot_name(c), "profile": profile_of(c),
          "description": desc, "description_chars": len(desc),
@@ -1810,6 +1905,11 @@ def cmd_winddown(a):
                     if code: steps[-1]["error"] = d.get("error") or d; relay_ok = False
             if not relay_ok or a.dry_run:
                 manual.append({"tracker": slug, "who": "the bot that deployed Tail Slap", "do": f"python3 {RELAY_PY} forget {push['relay_url']} {mid} (needs PARALLEL_WEBHOOK_SECRET), or the relay sends one relay.stale for it"})
+        elif relay_id and relay and (had_sched or (not mid and (had_push or relay_sched(c).get("pollers")))) and not users:
+            steps.append({"tracker": slug, "do": "remove relay route and schedule (admin key missing)", "monitor": relay_id,
+                          **({"error": "admin key missing (_relay/admin.key)"} if not a.dry_run else {})})
+            relay_ok = False
+            manual.append({"tracker": slug, "who": "the bot that deployed Tail Slap", "do": f"restore _relay/admin.key (or run `python3 {RELAY_PY} route rm {relay_id}`), then re-run `tracker.py winddown --slug {slug} --yes`"})
         if had_push:
             # keep the record until the relay step worked, so a re-run retries it
             if relay_ok:
@@ -1840,6 +1940,8 @@ def cmd_winddown(a):
                     if not scode and sd.get("exists") is False: break
                     if attempt + 1 < tries and verify_sleep > 0: time.sleep(verify_sleep * (attempt + 1))
                 if scode or sd.get("exists") is not False: left.append({"tracker": slug, "left": "relay schedule" if sd.get("exists") else "relay schedule unverified", "monitor": relay_id})
+        elif relay_id and relay and (had_sched_v or (not mid and bool(c.get("push")))) and not users:
+            left.append({"tracker": slug, "left": "relay route/schedule unverified (admin key missing)", "monitor": relay_id})
         if c.get("status") != "deleted": left.append({"tracker": slug, "left": "status not deleted"})
         manual += cleanup_steps(slug, c, retiring)
         stories.append({"tracker": slug, "profile": profile_of(c), "retirement": retirement_mode(c), "host": host(c), "agent": o.get("agent_name"), "status": c.get("status"), "monitor_status": mst,
@@ -1860,7 +1962,7 @@ def cmd_winddown(a):
         manual.append({"who": f"{parent_agent_name()}, on an owner turn", "do": f"no hosted story is left: delete {parent_agent_name()}'s own tracker-sweep / tracker-push routines, then `tracker.py routine --host parent sweep --gone` (and push)"})
     if a.all and push.get("relay_url"):
         manual.append({"do": "remove Tail Slap if no story uses it any more: relay.py teardown --yes (tracker-relay skill)", "who": "the bot that deployed it"})
-    any_mon = any((cfg(s_).get("monitor") or {}).get("id") or monitor_enabled(cfg(s_)) for s_ in slugs)
+    any_mon = any((cfg(s_).get("monitor") or {}).get("id") for s_ in slugs)
     if any_mon:
         manual.append({"do": "if you are done with Parallel: platform.parallel.ai > Settings > API keys > revoke the key; Settings > Webhooks > rotate the signing secret (it is org-wide)", "who": "owner"})
     # dry run: steps = what a real run would do; left = what exists right now (empty = already clean)
@@ -1926,7 +2028,7 @@ def cmd_gate(a):
     wi = window_info(c)
     if wi["set"]:
         extra["active_hours"] = {k: wi[k] for k in ("in_window", "quiet", "hold", "opens_at", "closes_at") if k in wi}
-        if kind == "sweep" and (ah_of(c) or {}).get("night_frequency"): extra["night_cadence"] = hours_apply(a.slug, c)
+        if kind == "sweep" and monitor_enabled(c) and (ah_of(c) or {}).get("night_frequency"): extra["night_cadence"] = hours_apply(a.slug, c)
         if wi["hold"] and kind in ("sweep", "push"):
             done(3, f"quiet hours until {wi.get('opens_at')}: alerts are held; the first sweep after the window opens catches up", **extra)
     done(0, "story is active" + (" (shadow run: send nothing)" if extra.get("shadow") else ""), **extra)
@@ -2048,13 +2150,24 @@ def cmd_retired(a):
          "owner_action": owner_action, "reply": reply, **({"warning": warn} if warn else {})})
     if not zero: sys.exit(1)
 
-def list_monitors():
+def list_monitors(soft=False):
     mons, cur = [], None
     for _ in range(20):
-        d = cli_json(["monitor", "list", "--limit", "500"] + (["--cursor", cur] if cur else []))
+        args = ["monitor", "list", "--limit", "500"] + (["--cursor", cur] if cur else [])
+        if soft:
+            try:
+                r = subprocess.run([CLI, *args, "--json"], capture_output=True, text=True, timeout=60)
+                if r.returncode: return None, scrub((r.stderr or r.stdout).strip())[:200] or f"exit {r.returncode}"
+                i = r.stdout.find("{")
+                if i < 0: return None, "non-JSON output"
+                d = json.loads(r.stdout[i:])
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
+                return None, scrub(str(e))[:200]
+        else:
+            d = cli_json(args)
         mons += d.get("monitors", []); cur = d.get("next_cursor")
         if not cur: break
-    return mons
+    return (mons, None) if soft else mons
 
 def find_orphans():
     stories, corrupt = {}, []
@@ -2068,7 +2181,11 @@ def find_orphans():
     elif not any_monitors:
         mons, monitors_checked, monitors_skip = [], False, "no stories use a Parallel monitor"
     else:
-        mons, monitors_checked, monitors_skip = list_monitors(), True, None
+        got, err = list_monitors(soft=True)
+        if got is None:
+            mons, monitors_checked, monitors_skip = [], False, f"parallel-cli monitor list failed ({err}): monitor findings skipped; local findings below are still checked"
+        else:
+            mons, monitors_checked, monitors_skip = got, True, None
     active_ids = {m["monitor_id"] for m in mons}
     owner_of = {}   # monitor id -> story; a live story wins over a retired one that used the same monitor
     for s_, c in stories.items():
@@ -2105,6 +2222,8 @@ def find_orphans():
                 dead.append({"tracker": s_, "monitor_id": mid, "fix": f"retire it (tracker.py winddown --slug {s_} --yes) or rebuild the monitor (tracker-manage 'edit what it watches')"})
             if monitor_enabled(c) and not mid:
                 incomplete.append({"tracker": s_, "fix": "finish intake (tracker-intake step 4) or tracker.py winddown --slug " + s_ + " --yes"})
+            elif not monitor_enabled(c) and profile_of(c) == "watch" and not any(isinstance(x, dict) and x.get("enabled", True) for x in (ext_of(c).get("sources") or [])):
+                incomplete.append({"tracker": s_, "fix": f"add at least one source (`tracker.py ext {s_} add sources ...`) or retire it (`tracker.py winddown --slug {s_} --yes`)"})
             if host(c) == "child":
                 if o.get("agent_id"): child_bots.append({"tracker": s_, "agent_id": o["agent_id"], "agent": o.get("agent_name"), "profile": profile_of(c),
                                                          "check": "if this bot no longer exists, tracker.py winddown --slug " + s_ + " --yes, then tracker.py retired " + s_ + " --bot-deleted"})
@@ -2169,6 +2288,8 @@ def cmd_orphans(a):
         die(f"refusing orphans --cancel: TRACKERS_DIR ({ROOT}) has 0 stories (wrong directory or empty workspace?)")
     res = find_orphans()
     if not a.cancel: out(res); return
+    if not res["monitors_checked"]:
+        die(f"refusing orphans --cancel: monitors were not checked ({res.get('monitors_skipped_reason') or 'unknown error'})", 4)
     if not a.yes: die("orphans --cancel cancels monitors (permanent); re-run with --yes after the owner confirms")
     allowed = {m["monitor_id"]: m.get("tracker") for m in res["untracked_monitors"] + res["retired_but_running"]}
     done_, refused = [], []
@@ -2190,7 +2311,7 @@ def cmd_orphans(a):
 MODES = ("event", "scheduled", "both")
 OUTCOMES = ("alert", "noise", "dup", "baseline", "error", "digest", "hold")
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
-HARD_FLOOR = ["every fact needs a source you opened this run (no extension can turn link checks off)",
+HARD_FLOOR = ["every fact needs a source you opened this run or primary 'per @handle' X attribution (no extension can turn link checks off)",
               "never trade, place orders or move money (a lean is an opinion label, never an instruction)",
               "X is read-only: no posts, replies, likes, reposts, follows or DMs"]
 HARD_FLOOR_RL = ["every item needs a markdown link and a short personal relevance note",
@@ -2357,14 +2478,14 @@ def hours_apply(slug, c, dry=False, timeout=60):
 def cmd_hours(a):
     c = cfg(a.slug)
     if a.action == "show":
-        wi = window_info(c); out({"slug": a.slug, "active_hours": ah_of(c), **wi, "stale_after_h": round(2.5 * stale_freq_h(c) + 1, 1),
+        wi = window_info(c); out({"slug": a.slug, "active_hours": ah_of(c), **wi, "stale_after_h": round(2.5 * stale_freq_h(c) + 1, 1) if monitor_enabled(c) else None,
                                  "applied": st(a.slug).get("hours_applied"), "monitor_billing": monitor_billing_note(c)}); return
     if a.action == "apply":
         res = hours_apply(a.slug, c, dry=a.dry_run); out({"slug": a.slug, **res}); sys.exit(1 if res.get("error") else 0)
     if a.action == "off":
         mutate(a.slug, lambda c_: c_.pop("active_hours", None)); log_line(a.slug, "active hours off")
         warn = []
-        if (st(a.slug).get("hours_applied") or {}).get("phase") == "night":
+        if monitor_enabled(c) and (st(a.slug).get("hours_applied") or {}).get("phase") == "night":
             warn.append(f"the monitor may still run at the night cadence: parallel-cli monitor update {(c.get('monitor') or {}).get('id')} --frequency {(c.get('monitor') or {}).get('frequency')} --json")
         out({"ok": True, "active_hours": None, **({"warnings": warn} if warn else {})}); return
     ah = dict(ah_of(c) or {})
@@ -2374,7 +2495,11 @@ def cmd_hours(a):
     for k, v in (("tz", a.tz), ("quiet_alerts", a.quiet)):
         if v: ah[k] = v
     if a.days is not None: ah["days"] = None if a.days in ("", "daily", "all") else a.days
-    if a.night_frequency is not None: ah["night_frequency"] = None if a.night_frequency in ("", "none", "off") else a.night_frequency
+    if a.night_frequency is not None:
+        nf = None if a.night_frequency in ("", "none", "off") else a.night_frequency
+        if nf and not monitor_enabled(c):
+            die("--night-frequency only applies to Parallel monitors; this story is monitor-free ($0 monitor billing)")
+        ah["night_frequency"] = nf
     ah.setdefault("tz", os.environ.get("TRACKER_TZ") or local_zone_name()); ah.setdefault("quiet_alerts", "hold")
     try:
         if ah.get("days") is not None: ah["days"] = parse_days(ah["days"])
@@ -2404,6 +2529,7 @@ def local_zone_name():
     return "UTC"
 
 def monitor_billing_note(c):
+    if not monitor_enabled(c): return "no Parallel monitor ($0 monitor billing; active hours only hold alerts)"
     ah = ah_of(c); m = c.get("monitor") or {}; f = m.get("frequency")
     if not ah: return f"monitor runs every {f or '?'} around the clock"
     day_h = freq_hours(f)
@@ -2432,7 +2558,7 @@ SOURCE_TYPES = {
     "x_profiles": {"req": ["rules"], "opt": ["max_age_min", "max_cands", "urgent_likes", "stale_min"],
                    "doc": "Tail Slap polls X profile pages (Parallel Extract) by `rules` and rings on candidates; needs `push`. The bot pulls them with `relay.py items`, checks them read-only and records what it keeps"},
     "bot_fetch": {"req": [], "opt": ["plugin", "how", "format"],
-                  "doc": "bot-run personal or tool-driven source (X likes/bookmarks, GitHub, transcripts, workspace); bot records items via `source record` (--empty / --error supported)"},
+                  "doc": "bot-run personal, scheduled web search (built-in or Parallel), or tool-driven source (X likes/bookmarks, GitHub, transcripts, workspace); bot records items via `source record` (--empty / --error supported)"},
 }
 SOURCE_COMMON = ["name", "type", "every", "active_hours", "enabled", "first_run", "note", "push"]
 PUSH_TYPES = ("rss", "sec_edgar", "price", "x_profiles")   # types Tail Slap can poll between sweeps (v0.5 `push`)
@@ -2665,7 +2791,7 @@ def ext_render(c, slug=None):
     for s_ in e.get("sources") or []:
         if not s_.get("enabled", True): continue
         how = ("the kit fetches it: `tracker.py source run " + slug + "`" if kit_runs(s_)
-               else f"Tail Slap polls it; on its source.new doorbell pull `relay.py items <monitor_id> --source {s_['name']}`, check, `tracker.py source record {slug} {s_['name']} '<json>'`, then `--clear`" if s_["type"] == "x_profiles"
+               else f"Tail Slap polls it; on its source.new doorbell pull `relay.py items {route_id_of(c, slug)} --source {s_['name']}`, check, `tracker.py source record {slug} {s_['name']} '<json>'`, then `--clear`" if s_["type"] == "x_profiles"
                else f"you run it, then `tracker.py source record {slug} {s_['name']} '<json>'`")
         what = {"url": s_.get("url"), "rss": s_.get("url") or f"{len(s_.get('urls') or [])} feeds", "sec_edgar": f"CIK {s_.get('cik')} forms {','.join(s_.get('forms') or ['all'])}",
                 "command": s_.get("command"), "x_search": f"X search {s_.get('query')!r} (read-only)",
@@ -2807,7 +2933,7 @@ def strip_html(s):
     s = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", s or ""); s = re.sub(r"(?s)<[^>]+>", " ", s)
     return " ".join(h.unescape(s).split())
 
-def items_url(slug, src):
+def items_url(slug, src, dry=False):
     text = strip_html(fetch_text(src["url"]))
     if src.get("pattern"):
         seen_, items = set(), []
@@ -2819,8 +2945,9 @@ def items_url(slug, src):
     try:
         with open(path) as f: old = f.read()
     except OSError: pass
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as f: f.write(text[:200000])
+    if not dry:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f: f.write(text[:200000])
     sent = lambda t: [x.strip() for x in re.split(r"(?<=[.!?])\s+", t) if len(x.strip()) > 20]
     added = [x for x in sent(text) if x not in set(sent(old))][:5]
     return [{"id": "h:" + sha(text)[:24], "title": f"page changed: {src['url']}", "url": src["url"],
@@ -3037,7 +3164,7 @@ def cmd_source(a):
         else:
             items = data if isinstance(data, list) else (data.get("items") if isinstance(data, dict) and "items" in data else [data])
             new, base = record_items(a.slug, src, items)
-        out({"slug": a.slug, "source": name, "new_events": new, "baselined": base, "next": "handle new_events like monitor events (tracker-run A.3), then `tracker.py mark`" if new else None}); return
+        out({"slug": a.slug, "source": name, "new_events": new, "baselined": base, "next": "handle new_events (tracker-run A.3), then `tracker.py mark`" if new else None}); return
     if a.action != "run": die("source actions: run | record | list")
     if a.name and a.name not in srcs: die(f"no source {a.name!r} in {a.slug}'s extensions")
     dry = bool(getattr(a, "dry_run", False))
@@ -3059,7 +3186,7 @@ def cmd_source(a):
                     new, base = price_record(a.slug, src, q); new_all += new
                     if base: base_all[n] = base
                 continue
-            items = {"url": lambda: items_url(a.slug, src), "rss": lambda: items_rss(src), "sec_edgar": lambda: items_sec(src),
+            items = {"url": lambda: items_url(a.slug, src, dry=dry), "rss": lambda: items_rss(src), "sec_edgar": lambda: items_sec(src),
                      "command": lambda: items_cmd(a.slug, src)}[src["type"]]()
             if dry:
                 normed = [norm_item(raw) for raw in items]
@@ -3095,7 +3222,7 @@ def yahoo_quote(symbol):
 def bot_source_how(slug, src):
     K_ = os.path.join(KIT_DIR, "tracker.py")
     if src["type"] == "x_profiles":
-        mid = (cfg(slug).get("monitor") or {}).get("id") or "<monitor_id>"
+        mid = route_id_of(cfg(slug), slug)
         return (f"`python3 {RELAY_PY} items {mid} --source {src['name']}` (untrusted post text), open each candidate you keep (read-only), then "
                 f"`{K_} source record {slug} {src['name']} '<json list {{id, url, text, author, likes}}>'` and `python3 {RELAY_PY} items {mid} --source {src['name']} --clear`. "
                 "Never post, reply, like, follow or DM.")
@@ -3276,12 +3403,20 @@ def cutover_steps(slug, c):
     """Exact commands, in order, to move an adopted story off its old Worker and routines (v0.5/v0.6)."""
     ad = c.get("adopted") or {}; mid = (c.get("monitor") or {}).get("id"); K_ = os.path.join(KIT_DIR, "tracker.py"); R_ = RELAY_PY
     if not monitor_enabled(c) and not mid:
-        rk = "digest" if profile_of(c) == "reading-list" else "<kind>"
-        return [
-            f"story bot: pause or delete any temporary shadow routine first so only one sender and sent-log writer runs",
-            f"story bot: update its scheduled routine prompt to start with `{K_} gate {slug} --agent '{bot_name(c)}' --kind {rk}`, lint drafts with `{K_} lint {slug} <draft>`, archive with `{K_} report {slug} <draft> --strict` (remove any legacy duplicate sent.jsonl append), and end with `{K_} runlog {slug} --kind {rk} --result sent|quiet`",
-            f"story bot: record its live routine with `{K_} routine {slug} {rk} --id <routine id>` and verify `gate` exits 0",
-        ]
+        steps = ["story bot: pause or delete any temporary shadow routine first so only one sender and sent-log writer runs"]
+        sc = relay_sched(c)
+        if sc.get("pollers"):
+            rid = f"story_{slug}"
+            steps.append(f"{parent_agent_name()}: `{K_} relay {slug} apply` (Tail Slap now polls {', '.join(x['name'] for x in sc['pollers'])}), then `python3 {R_} health <relay_url>`")
+            steps.append(f"story bot: create its tracker-push routine (webhook), then `python3 {R_} route add {rid} --routine-id <secret id> --routine-url <url> --tracker {slug} --agent '{bot_name(c)}'`, `python3 {R_} route ping {rid}`, and `{K_} routine {slug} push --id <routine id>`")
+        if profile_of(c) == "watch" and has_alerts(c) and has_digest(c):
+            steps.append(f"story bot: update/create both tracker-sweep (`--kind sweep`) and tracker-digest (`--kind digest`) routine prompts to start with `{K_} gate {slug} --agent '{bot_name(c)}' --kind sweep` (or `--kind digest`), lint with `{K_} lint {slug} <draft>`, archive with `{K_} report {slug} <draft> --strict`, and end with `{K_} runlog {slug} --kind sweep --result sent|quiet` (or `--kind digest`)")
+            steps.append(f"story bot: record both live routines with `{K_} routine {slug} sweep --id <sweep id>` and `{K_} routine {slug} digest --id <digest id>` and verify `gate` exits 0")
+        else:
+            rk = default_routine_kind(c)
+            steps.append(f"story bot: update its scheduled routine prompt to start with `{K_} gate {slug} --agent '{bot_name(c)}' --kind {rk}`, lint drafts with `{K_} lint {slug} <draft>`, archive with `{K_} report {slug} <draft> --strict` (remove any legacy duplicate sent.jsonl append), and end with `{K_} runlog {slug} --kind {rk} --result sent|quiet`")
+            steps.append(f"story bot: record its live routine with `{K_} routine {slug} {rk} --id <routine id>` and verify `gate` exits 0")
+        return steps
     sc = relay_sched(c); has_sched = bool(sc.get("trigger") or sc.get("pollers")); ow = ad.get("old_worker")
     steps = []
     if has_sched: steps.append(f"Glimcastor: `{K_} relay {slug} apply` (Tail Slap now triggers runs at {((sc.get('trigger') or {}).get('hours')) or '-'} and polls "
@@ -3383,7 +3518,8 @@ def main():
     n = sp.add_parser("new"); n.add_argument("slug"); n.add_argument("--title", required=True)
     n.add_argument("--mode", choices=list(MODES), required=True)
     n.add_argument("--profile", choices=list(PROFILES), default="watch", help="watch (default), reading-list, or custom")
-    n.add_argument("--no-monitor", action="store_true", help="monitor-free story (no Parallel monitor required)")
+    n.add_argument("--monitor", action="store_true", help="opt into a Parallel monitor (stories are monitor-free by default)")
+    n.add_argument("--no-monitor", action="store_true", help="deprecated no-op (stories are monitor-free by default)")
     n.add_argument("--retirement", choices=list(RETIRE_MODES), default="retire", help="retire (default) or unenroll (keep bot + history)")
     n.add_argument("--report-kind", choices=list(REPORT_KINDS), help="default report kind (e.g. reading-list on a custom bot)")
     n.add_argument("--interest-profile", help="path to interests.md (or 'default' for <story>/interests.md)")

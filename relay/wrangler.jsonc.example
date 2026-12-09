@@ -8,7 +8,7 @@
   // forwards always go over the public internet (also lets the routine URL be another Worker on this account)
   "compatibility_flags": ["global_fetch_strictly_public"],
   "workers_dev": true,
-  "vars": { "ALLOWED_MONITOR_IDS": "", "WEBHOOK_TOLERANCE_S": "300" },
+  "vars": { "ALLOWED_MONITOR_IDS": "", "WEBHOOK_TOLERANCE_S": "300", "RELAY_MODE": "full" },
   // npx wrangler kv namespace create tail-slap-dedup
   "kv_namespaces": [{ "binding": "DEDUP", "id": "<kv id>" }],
   // every 10 min: heartbeat check (one relay.stale per silent episode) plus v0.5 schedules (run triggers, push pollers). One cron of the free plan's 5

@@ -1,0 +1,399 @@
+"""Offline tests for tracker-kit v0.7.0: zero-key Watchers, optional Parallel,
+source-level xfilter overrides, X-only repeats, canonical digest re-alerts,
+degraded orphans, winddown admin-key verification, non-mutating url dry-run,
+and poller-only Tail Slap CLI flags."""
+import http.server, json, os, shutil, subprocess, sys, tempfile, threading
+
+KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RELAY = os.path.join(KIT, "relay", "relay.py")
+XFILTER = os.path.join(KIT, "xfilter.py")
+
+FAKE_WRANGLER = r'''#!/usr/bin/env python3
+import json, os, sys
+a = sys.argv[1:]; st = os.environ["FAKE_WR_STATE"]
+s = json.load(open(st)) if os.path.exists(st) else {"kv": [], "secrets": {}, "calls": []}
+s["calls"].append(a[:3])
+def save(): json.dump(s, open(st, "w"))
+if a[:1] == ["whoami"]: print("You are logged in with an API Token.\n| Acct | 0123456789abcdef0123456789abcdef |")
+elif a[:3] == ["kv", "namespace", "list"]: print(json.dumps(s["kv"]))
+elif a[:3] == ["kv", "namespace", "create"]: s["kv"].append({"id": "f" * 32, "title": a[3]})
+elif a[:2] == ["secret", "put"]: s["secrets"][a[2]] = len(sys.stdin.read())
+elif a[:1] == ["deploy"]: print("Uploaded tail-slap\n  https://tail-slap.someone.workers.dev\n")
+save()
+'''
+
+
+def _start_page_server(pages):
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = pages.get(self.path, "<html><body>missing</body></html>")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            self.wfile.write(body.encode())
+        def log_message(self, *a): pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def run(check, Env, TK):
+    e = Env()
+    T = os.path.join(e.dir, "trackers")
+    no_cli = {"PARALLEL_CLI": "/usr/bin/false"}
+    R = lambda *a, extra=None: e.run(*a, extra={**no_cli, **(extra or {})})
+
+    try:
+        # 1. new default flip & flag guards (zero Parallel CLI)
+        c1, d1, *_ = R("new", "xw", "--title", "X Releases", "--affects", "We track API launches", "--mode", "event", "--host", "child")
+        c2, d2, *_ = R("new", "xw-nm", "--title", "NoMon Compat", "--affects", "compat", "--mode", "event", "--no-monitor")
+        c3, d3, *_ = R("new", "mw", "--title", "Mon Watch", "--affects", "web watch", "--mode", "event", "--monitor")
+        c4, _, o4, _ = R("new", "bad1", "--title", "B", "--affects", "a", "--mode", "event", "--monitor", "--no-monitor")
+        c5, _, o5, _ = R("new", "bad2", "--title", "B", "--affects", "a", "--mode", "scheduled", "--profile", "reading-list", "--monitor")
+        check("v0.7.0 new: monitor-free by default; --no-monitor no-op; --monitor opt-in; invalid combos refused",
+              c1 == 0 and d1.get("profile") == "watch" and d1.get("monitor_enabled") is False
+              and c2 == 0 and d2.get("monitor_enabled") is False
+              and c3 == 0 and d3.get("monitor_enabled") is True
+              and c4 != 0 and "cannot pass both" in o4
+              and c5 != 0 and "not allowed" in o5,
+              f"{d1} | {d2} | {d3} | {o4} | {o5}")
+
+        # Clean up mw for pure monitor-free checks first
+        R("winddown", "--slug", "mw", "--yes")
+        R("winddown", "--slug", "xw-nm", "--yes")
+
+        # 2. set monitor guards & auto-init
+        s_noop1 = R("set", "xw", "monitor.id=null")[0]
+        s_noop2 = R("set", "xw", "monitor.enabled=false")[0]
+        cfg_noop = json.load(open(os.path.join(T, "xw", "tracker.json")))
+        s_up = R("set", "xw", 'monitor.id="monitor_up1"', 'monitor.frequency="4h"')[0]
+        cfg_up = json.load(open(os.path.join(T, "xw", "tracker.json")))
+        s_ref1, _, o_ref1, _ = R("set", "xw", "monitor=null")
+        s_ref2, _, o_ref2, _ = R("set", "xw", "monitor.enabled=false")
+        s_clr = R("set", "xw", "monitor.id=null", "monitor=null")[0]
+        cfg_clr = json.load(open(os.path.join(T, "xw", "tracker.json")))
+        check("v0.7.0 set: null/disabled no-op, auto-init monitor dict, refuse dropping live monitor, allow 2-step clear",
+              s_noop1 == 0 and s_noop2 == 0 and cfg_noop["monitor"] is None
+              and s_up == 0 and isinstance(cfg_up["monitor"], dict) and cfg_up["monitor"]["id"] == "monitor_up1"
+              and s_ref1 != 0 and "monitor cancel monitor_up1" in o_ref1
+              and s_ref2 != 0 and "monitor cancel monitor_up1" in o_ref2
+              and s_clr == 0 and cfg_clr["monitor"] is None,
+              f"{cfg_noop.get('monitor')} | {cfg_up.get('monitor')} | {o_ref1} | {o_ref2} | {cfg_clr.get('monitor')}")
+
+        # 3. Monitor-free Watch brief, name, routines, quiet hours, custom-kind lock, enroll-brief wording
+        R("ext", "xw", "add", "sources", json.dumps({"name": "ann", "type": "x_search", "query": "from:agency", "keep": ["@agency"], "min_likes": 0, "every": "4h"}))
+        _, br_xw, *_ = R("brief", "xw")
+        R("new", "rssw", "--title", "RSS Feed", "--affects", "Track releases", "--mode", "both", "--every-days", "1", "--hour", "8", "--host", "child")
+        R("ext", "rssw", "add", "sources", json.dumps({"name": "rel", "type": "rss", "url": "https://example.org/rss.xml"}))
+        _, br_rss, *_ = R("brief", "rssw")
+        R("new", "rssp", "--title", "Pushed Feed", "--affects", "Fast releases", "--mode", "event", "--host", "child")
+        R("ext", "rssp", "add", "sources", json.dumps({"name": "rel", "type": "rss", "url": "https://example.org/rss.xml", "push": {"every_min": 10}}))
+        _, br_rssp, *_ = R("brief", "rssp")
+        check("v0.7.0 brief (monitor-free watch): Watch name, child-description, child-brief, dynamic access & push steps",
+              br_xw["name"] == "X Releases Watch"
+              and "monitor-free" in br_xw["description"] and "Parallel monitor" not in br_xw["description"]
+              and "no Parallel monitor" in br_xw["brief"] and "Parallel auth" not in br_xw["brief"]
+              and "one built-in X search" in br_xw["brief"]
+              and "sources without `push` only run on a sweep" in br_xw["brief"]
+              and "No Tail Slap route needed" in br_xw["brief"]
+              and br_rss["name"] == "RSS Feed Watch"
+              and "Parallel auth" not in br_rss["brief"] and "built-in X search" not in br_rss["brief"]
+              and "tracker-digest" in br_rss["brief"] and "tracker-sweep" in br_rss["brief"]
+              and "story_rssp" in br_rssp["brief"] and "relay rssp apply" in br_rssp["brief"],
+              f"xw={br_xw['brief'][:240]} | rss={br_rss['brief'][:240]} | rssp={br_rssp['brief'][:240]}")
+
+        # Monitor-enabled Watch brief preserves exact v0.6.2 clauses
+        R("new", "monb", "--title", "Classic Mon", "--affects", "Classic web", "--mode", "event", "--host", "child", "--monitor")
+        R("set", "monb", 'monitor.id="monitor_classic"', 'monitor.frequency="4h"')
+        _, br_mon, *_ = R("brief", "monb")
+        check("v0.7.0 brief (monitor watch): preserves monitor clauses, Parallel auth, and push_on/push_off",
+              br_mon["name"] == "Classic Mon Watch"
+              and "and its Parallel monitor (monitor_classic). I read the web and X," in br_mon["description"]
+              and "the monitor monitor_classic (4h)" in br_mon["brief"]
+              and "kit selfcheck, Parallel auth, one built-in X search" in br_mon["brief"]
+              and "If Tail Slap is on, register your route and ping it." in br_mon["brief"],
+              br_mon["brief"])
+        R("winddown", "--slug", "monb", "--yes", extra={"PARALLEL_CLI": e.cli})
+
+        # Monitor-free Watch rejects --kind run and enforces active_hours hold on --kind sweep
+        rk_bad_rt = R("routine", "xw", "run", "--id", "rt_x")[0]
+        rk_bad_gt, d_gt_bad, *_ = R("gate", "xw", "--kind", "run")
+        # Set active hours guaranteed to be quiet right now (1-minute window 2h ago)
+        import datetime as _dt
+        now_utc = _dt.datetime.now(_dt.timezone.utc)
+        s_min = ((now_utc.hour - 2) % 24) * 60
+        e_min = (s_min + 1) % 1440
+        win = f"{s_min // 60:02d}:{s_min % 60:02d}-{e_min // 60:02d}:{e_min % 60:02d}"
+        h_ok, h_d, *_ = R("hours", "xw", "set", "--window", win, "--tz", "UTC", "--quiet", "hold")
+        g_hold, d_hold, *_ = R("gate", "xw", "--kind", "sweep")
+        _, br_xw_h, *_ = R("brief", "xw")
+        check("v0.7.0 monitor-free watch: rejects --kind run, enforces quiet-hours hold on sweep, preserves hold note in brief",
+              rk_bad_rt != 0 and rk_bad_gt == 3 and h_ok == 0 and g_hold == 3 and "quiet hours" in d_hold["reason"]
+              and "held alerts go out then" in br_xw_h["brief"],
+              f"rt={rk_bad_rt} gt={rk_bad_gt} hold={g_hold}:{d_hold} brief={br_xw_h['brief']}")
+
+        # enroll-brief wording check
+        R("new", "rl1", "--title", "Morning Reads", "--affects", "Daily links", "--mode", "scheduled", "--profile", "reading-list", "--every-days", "1", "--hour", "8", "--host", "child")
+        _, br_rl, *_ = R("brief", "rl1")
+        check("v0.7.0 enroll-brief omits false 'or Tail Slap route' claim",
+              "No Parallel monitor is created." in br_rl["brief"] and "or Tail Slap route" not in br_rl["brief"],
+              br_rl["brief"][:200])
+
+        # 4. x_search source-level keep & min_likes + @ normalization
+        xf_in = os.path.join(e.dir, "x_res.json")
+        json.dump({
+            "data": [
+                {"id": "9001", "author_id": "ua", "created_at": "2026-12-09T14:00:00Z", "text": "Agency v2 release shipped", "public_metrics": {"like_count": 0}},
+                {"id": "9002", "author_id": "ub", "created_at": "2026-12-09T14:01:00Z", "text": "Random noise", "public_metrics": {"like_count": 0}},
+            ],
+            "includes": {"users": [
+                {"id": "ua", "username": "agency", "public_metrics": {"followers_count": 100}},
+                {"id": "ub", "username": "nobody", "public_metrics": {"followers_count": 5}},
+            ]}
+        }, open(xf_in, "w"))
+        xa_c, _, xa_out, _ = R("xargs", "xw", "--query", "src-ann")
+        xf_c, _, xf_out, _ = R("xfilter", "xw", xf_in, "--query", "src-ann")
+        # Also verify source keep passes a 0-like post when min_likes falls back to 50 while dropping @nobody
+        xf_in2 = os.path.join(e.dir, "x_res2.json")
+        json.dump({
+            "data": [
+                {"id": "9003", "author_id": "ua", "created_at": "2026-12-09T14:02:00Z", "text": "Agency zero-like note", "public_metrics": {"like_count": 0}},
+                {"id": "9004", "author_id": "ub", "created_at": "2026-12-09T14:03:00Z", "text": "Low-like noise", "public_metrics": {"like_count": 0}},
+            ],
+            "includes": {"users": [
+                {"id": "ua", "username": "agency", "public_metrics": {"followers_count": 100}},
+                {"id": "ub", "username": "nobody", "public_metrics": {"followers_count": 5}},
+            ]}
+        }, open(xf_in2, "w"))
+        R("ext", "xw", "add", "sources", json.dumps({"name": "ann2", "type": "x_search", "query": "from:agency", "keep": ["@agency"], "every": "4h"}))
+        xf2_c, _, xf2_out, _ = R("xfilter", "xw", xf_in2, "--query", "src-ann2")
+        # Direct xfilter.py --keep @Agency
+        dx = subprocess.run([sys.executable, XFILTER, xf_in, "--keep", "@Agency", "--min-likes", "999", "--no-commit"], capture_output=True, text=True)
+        check("v0.7.0 x_search: honors source keep/min_likes with @ stripped; direct xfilter strips @",
+              xa_c == 0 and "--keep agency" in xa_out and "--min-likes 0" in xa_out
+              and xf_c == 0 and "@agency" in xf_out and "shown=2" in xf_out
+              and xf2_c == 0 and "@agency" in xf2_out and "@nobody" not in xf2_out and "shown=1" in xf2_out
+              and dx.returncode == 0 and "@agency" in dx.stdout and "shown=1" in dx.stdout,
+              f"xargs={xa_out!r} xfilter={xf_out!r} xf2={xf2_out!r} direct={dx.stdout!r}")
+
+        # 5. X-only Watch repeats() + mode: both canonical re-alert
+        R("hours", "xw", "off")
+        d_xalert = os.path.join(e.dir, "xalert.md")
+        open(d_xalert, "w").write(
+            "X Releases · alert\n"
+            "tldr: agency released v2 today.\n\n"
+            "what changed\n"
+            "- v2 shipped today per @agency ([post, Dec 9](https://x.com/agency/status/1002?s=20))\n\n"
+            "why it matters to you: we track API launches.\n"
+        )
+        lc1, ld1, *_ = R("lint", "xw", d_xalert, "--kind", "alert")
+        rc1, rd1, *_ = R("report", "xw", d_xalert, "--kind", "alert", "--strict")
+        lc2, ld2, *_ = R("lint", "xw", d_xalert, "--kind", "alert")
+        # Cross-watch check with twitter.com variant
+        R("new", "xw2", "--title", "X Peer", "--affects", "Track peer", "--mode", "event")
+        R("ext", "xw2", "add", "sources", json.dumps({"name": "p", "type": "x_search", "query": "from:agency"}))
+        d_xpeer = os.path.join(e.dir, "xpeer.md")
+        open(d_xpeer, "w").write(
+            "X Peer · alert\n"
+            "tldr: agency released v2 today.\n\n"
+            "what changed\n"
+            "- v2 shipped today per @agency ([post, Dec 9](https://twitter.com/agency/status/1002))\n\n"
+            "why it matters to you: track peer launches.\n"
+        )
+        lc3, ld3, *_ = R("lint", "xw2", d_xpeer, "--kind", "alert")
+        check("v0.7.0 X-only Watch repeats: catches 72h self-repeat and 48h cross-Watch repeat via x:<status_id>",
+              lc1 == 0 and not ld1.get("repeats") and rc1 == 0
+              and lc2 == 0 and bool(ld2.get("repeats")) and ld2["repeats"][0]["story"] == "this story"
+              and lc3 == 0 and bool(ld3.get("repeats")) and ld3["repeats"][0]["story"] == "X Releases",
+              f"self={ld2} | cross={ld3}")
+
+        # mode: both canonical re-alert (X ?s=20 -> twitter.com, web ?utm_source=rss -> bare)
+        R("opened", "rssw", "https://example.org/p?utm_source=rss")
+        d_ba = os.path.join(e.dir, "both_alert.md")
+        open(d_ba, "w").write(
+            "RSS Feed · alert\n"
+            "tldr: v2 and post shipped.\n\n"
+            "what changed\n"
+            "- release post published ([blog, Dec 9](https://example.org/p?utm_source=rss))\n"
+            "- confirmed per @agency ([post, Dec 9](https://x.com/agency/status/77777?s=20))\n\n"
+            "why it matters to you: track releases.\n"
+        )
+        rba, _, _, _ = R("report", "rssw", d_ba, "--kind", "alert", "--strict")
+        d_bd_bad = os.path.join(e.dir, "both_dig_bad.md")
+        open(d_bd_bad, "w").write(
+            "RSS Feed · digest Dec 9\n"
+            "tldr: recap of releases.\n\n"
+            "what changed\n"
+            "- release post published ([blog, Dec 9](https://example.org/p))\n"
+            "- confirmed per @agency ([post, Dec 9](https://twitter.com/agency/status/77777))\n\n"
+            "why it matters to you: track releases.\n"
+        )
+        lbd_bad, jbd_bad, *_ = R("lint", "rssw", d_bd_bad, "--kind", "digest")
+        d_bd_ok = os.path.join(e.dir, "both_dig_ok.md")
+        open(d_bd_ok, "w").write(
+            "RSS Feed · digest Dec 9\n"
+            "tldr: recap of releases.\n\n"
+            "already sent\n"
+            "- release post published ([blog, Dec 9](https://example.org/p))\n"
+            "- confirmed per @agency ([post, Dec 9](https://twitter.com/agency/status/77777))\n\n"
+            "why it matters to you: track releases.\n"
+        )
+        lbd_ok, jbd_ok, *_ = R("lint", "rssw", d_bd_ok, "--kind", "digest")
+        check("v0.7.0 mode:both digest: canonical link_keys catches re-alerts (?utm / twitter.com) and exempts recap from re-opening",
+              rba == 0 and lbd_bad == 3
+              and sum("re-alert:" in p_ for p_ in jbd_bad["problems"]) == 2
+              and lbd_ok == 0,
+              f"bad={jbd_bad} | ok={jbd_ok}")
+
+        # 6. bot_fetch scheduled web search (built-in vs Parallel)
+        R("new", "webf", "--title", "Web Builtin", "--affects", "Track bulletins", "--mode", "scheduled", "--every-days", "1", "--hour", "8", "--host", "child")
+        R("ext", "webf", "add", "sources", json.dumps({"name": "web", "type": "bot_fetch", "how": "run built-in web search for bulletins"}))
+        _, br_wb, *_ = R("brief", "webf")
+        _, sr_wb, *_ = R("source", "run", "webf")
+        R("source", "record", "webf", "web", json.dumps([{"id": "b1", "title": "Init", "url": "https://example.org/b1", "date": "2026-12-08", "content": "init"}]))
+        _, rec2, *_ = R("source", "record", "webf", "web", json.dumps([{"id": "b2", "title": "New", "url": "https://example.org/b2", "date": "2026-12-09", "content": "new"}]))
+        R("new", "webp", "--title", "Web Parallel", "--affects", "Track bulletins", "--mode", "scheduled", "--every-days", "1", "--hour", "8", "--host", "child")
+        R("ext", "webp", "add", "sources", json.dumps({"name": "web", "type": "bot_fetch", "plugin": "Parallel", "how": "run parallel-cli search for bulletins"}))
+        _, br_wp, *_ = R("brief", "webp")
+        check("v0.7.0 bot_fetch web search: built-in omits Parallel auth, Parallel plugin includes it, zero CLI calls",
+              "Parallel auth" not in br_wb["brief"]
+              and len(sr_wb.get("bot_sources_due") or []) == 1
+              and len(rec2.get("new_events") or []) == 1
+              and "Parallel auth" in br_wp["brief"],
+              f"wb={br_wb['brief'][:200]} | wp={br_wp['brief'][:200]}")
+
+        # 7. hours on monitor-free Watch
+        hs_c, hs_d, *_ = R("hours", "xw", "show")
+        hn_c, _, hn_o, _ = R("hours", "xw", "set", "--window", "07:00-22:00", "--tz", "UTC", "--night-frequency", "12h")
+        check("v0.7.0 hours on monitor-free: stale_after_h is null, $0 billing note, --night-frequency refused",
+              hs_c == 0 and hs_d["stale_after_h"] is None and "$0 monitor billing" in hs_d["monitor_billing"]
+              and hn_c != 0 and "monitor-free" in hn_o,
+              f"show={hs_d} | night={hn_o}")
+
+        # 8. source run --dry-run on url does not create/mutate sources/<name>.txt
+        pages = {"/p": "<html><body>Version one released today on the platform.</body></html>"}
+        srv = _start_page_server(pages)
+        try:
+            R("new", "urlw", "--title", "URL Diff", "--affects", "Track page", "--mode", "event")
+            R("ext", "urlw", "add", "sources", json.dumps({"name": "pg", "type": "url", "url": f"http://127.0.0.1:{srv.server_port}/p"}))
+            snap = os.path.join(T, "urlw", "sources", "pg.txt")
+            dc, dj, *_ = R("source", "run", "urlw", "--name", "pg", "--dry-run")
+            exists_after_dry = os.path.exists(snap)
+            rc, rj, *_ = R("source", "run", "urlw", "--name", "pg")
+            exists_after_real = os.path.exists(snap)
+            check("v0.7.0 url source --dry-run does not mutate sources/<name>.txt",
+                  dc == 0 and not exists_after_dry and rc == 0 and exists_after_real,
+                  f"dry={dc} exists_dry={exists_after_dry} real={rc} exists_real={exists_after_real}")
+        finally:
+            srv.shutdown()
+
+        # 9. x_profiles story_<slug>, cutover concrete kinds, status --reopen wording
+        R("new", "xpw", "--title", "XP Story", "--affects", "Track handles", "--mode", "event")
+        R("ext", "xpw", "add", "sources", json.dumps({
+            "name": "xp", "type": "x_profiles",
+            "rules": [{"h": ["agency"], "kw": ["launch"]}],
+            "push": {"every_min": 60}
+        }))
+        _, ex_xp, *_ = R("ext", "xpw", "show")
+        _, sr_xp, *_ = R("source", "run", "xpw", "--force")
+        ad_c, ad_d, *_ = R("adopt", "ad-ev", "--no-monitor", "--profile", "watch", "--mode", "event", "--no-shadow",
+                           "--agent-id", "ag_ad1", "--agent-name", "Ad Ev Watch", "--title", "Ad Ev", "--affects", "test")
+        ad2_c, ad2_d, *_ = R("adopt", "ad-both", "--no-monitor", "--profile", "watch", "--mode", "both", "--every-days", "1", "--hour", "8", "--no-shadow",
+                             "--agent-id", "ag_ad2", "--agent-name", "Ad Both Watch", "--title", "Ad Both", "--affects", "test")
+        R("winddown", "--slug", "xpw", "--yes")
+        ro_c, ro_d, *_ = R("status", "xpw", "active", "--reopen")
+        check("v0.7.0 x_profiles story_<slug>, cutover concrete kinds (no <kind>), reopen monitor-free wording",
+              "story_xpw" in ex_xp["instructions"] and "<monitor_id>" not in ex_xp["instructions"]
+              and "story_xpw" in sr_xp["bot_sources_due"][0]["how"] and "<monitor_id>" not in sr_xp["bot_sources_due"][0]["how"]
+              and ad_c == 0 and "<kind>" not in json.dumps(ad_d["cutover_steps"]) and "--kind sweep" in json.dumps(ad_d["cutover_steps"])
+              and ad2_c == 0 and "<kind>" not in json.dumps(ad2_d["cutover_steps"])
+              and "--kind sweep" in json.dumps(ad2_d["cutover_steps"]) and "--kind digest" in json.dumps(ad2_d["cutover_steps"])
+              and ro_c == 0 and "old monitor is cancelled" not in json.dumps(ro_d.get("warnings", [])),
+              f"xp={ex_xp['instructions']} | ad={ad_d.get('cutover_steps')} | ad2={ad2_d.get('cutover_steps')} | ro={ro_d}")
+
+        # 10. orphans: source-less monitor-free watch in incomplete_stories; mixed-fleet soft degradation
+        e2 = Env()
+        try:
+            R2 = lambda *a, extra=None: e2.run(*a, extra={**no_cli, **(extra or {})})
+            R2("new", "emptyw", "--title", "Empty Watch", "--affects", "test", "--mode", "event")
+            oc1, od1, *_ = R2("orphans")
+            R2("ext", "emptyw", "add", "sources", json.dumps({"name": "r", "type": "rss", "url": "https://example.org/r.xml"}))
+            oc2, od2, *_ = R2("orphans")
+            # Add a monitor-enabled story and run orphans with nonexistent PARALLEL_CLI -> exits 0, local findings intact, checks_complete false
+            R2("new", "mixmon", "--title", "Mix Mon", "--affects", "test", "--mode", "event", "--monitor")
+            R2("set", "mixmon", 'monitor.id="monitor_mix1"')
+            oc3, od3, *_ = R2("orphans", extra={"PARALLEL_CLI": "/nonexistent/parallel-cli"})
+            oc4, _, o4_out, _ = R2("orphans", "--cancel", "monitor_mix1", "--yes", extra={"PARALLEL_CLI": "/nonexistent/parallel-cli"})
+            check("v0.7.0 orphans: source-less monitor-free watch flagged; mixed-fleet missing CLI degrades cleanly & refuses --cancel",
+                  oc1 == 0 and [x["tracker"] for x in od1["incomplete_stories"]] == ["emptyw"] and od1["clean"] is False
+                  and oc2 == 0 and od2["incomplete_stories"] == [] and od2["clean"] is True and od2["checks_complete"] is True and od2["monitors_checked"] is False
+                  and oc3 == 0 and od3["monitors_checked"] is False and od3["checks_complete"] is False
+                  and "parallel-cli monitor list failed" in (od3.get("monitors_skipped_reason") or "")
+                  and oc4 == 4 and "monitors were not checked" in o4_out,
+                  f"od1={od1.get('incomplete_stories')} | od2={od2.get('clean')} | od3={od3.get('monitors_skipped_reason')} | oc4={oc4}:{o4_out}")
+        finally:
+            e2.close()
+
+        # 11. winddown missing-admin-key verification & Parallel revoke hint
+        e3 = Env()
+        try:
+            T3 = os.path.join(e3.dir, "trackers")
+            R3 = lambda *a, extra=None: e3.run(*a, extra={**no_cli, "RELAY_ADMIN_KEY_FILE": os.path.join(e3.dir, "absent.key"), **(extra or {})})
+            R3("new", "plainw", "--title", "Plain Watch", "--affects", "test", "--mode", "event")
+            wc1, wd1, *_ = R3("winddown", "--slug", "plainw", "--yes")
+            # Story with relay_sched + relay_url set but missing admin key -> verified_zero: false, exit 1
+            R3("new", "pushw", "--title", "Push Watch", "--affects", "test", "--mode", "event")
+            R3("ext", "pushw", "add", "sources", json.dumps({"name": "r", "type": "rss", "url": "https://example.org/r.xml", "push": {"every_min": 10}}))
+            R3("set", "pushw", 'relay_sched={"applied_at":"2026-12-09T10:00:00","pollers":["r"]}')
+            os.makedirs(T3, exist_ok=True)
+            json.dump({"install_id": "inst_test3", "push": {"relay_url": "https://tail-slap.test/"}}, open(os.path.join(T3, "_setup.json"), "w"))
+            wc2, wd2, *_ = R3("winddown", "--slug", "pushw", "--yes")
+            cfg_pw = json.load(open(os.path.join(T3, "pushw", "tracker.json")))
+            check("v0.7.0 winddown: plain monitor-free omits Parallel revoke; missing admin key on story_* schedule fails verification",
+                  wc1 == 0 and wd1["verified_zero"] is True and "platform.parallel.ai" not in json.dumps(wd1["manual"])
+                  and wc2 == 1 and wd2["verified_zero"] is False
+                  and any("admin key missing" in x.get("left", "") for x in wd2["left"])
+                  and bool(cfg_pw.get("relay_sched")),
+                  f"wd1={wd1.get('manual')} | wd2={wd2}")
+        finally:
+            e3.close()
+
+        # 12. relay.py --poller-only / --full deploy & secrets
+        rd = tempfile.mkdtemp(prefix="v070-relay-cli-")
+        try:
+            fw = os.path.join(rd, "fake-wrangler"); open(fw, "w").write(FAKE_WRANGLER); os.chmod(fw, 0o755)
+            st = os.path.join(rd, "wr-state.json"); dep = os.path.join(rd, "relay-deploy"); td = os.path.join(rd, "trackers")
+            base = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "PARALLEL_API_KEY", "PARALLEL_WEBHOOK_SECRET", "ROUTINE_WEBHOOK_URL", "ROUTINE_SENDER_KEY", "RELAY_ADMIN_KEY_FILE", "RELAY_NAME")}
+            renv = {**base, "RELAY_WRANGLER": f"{sys.executable} {fw}", "FAKE_WR_STATE": st, "RELAY_DEPLOY_DIR": dep, "TRACKERS_DIR": td, "PYTHONDONTWRITEBYTECODE": "1"}
+            def rr(*args, extra=None):
+                r = subprocess.run([sys.executable, RELAY, *args], capture_output=True, text=True, env={**renv, **(extra or {})}, timeout=60)
+                try: data = json.loads(r.stdout)
+                except json.JSONDecodeError: data = None
+                return r.returncode, data, r.stdout + r.stderr
+            rc1, rj1, ro1 = rr("deploy", "--poller-only", "--skip-install")
+            wcfg1 = json.load(open(os.path.join(dep, "wrangler.jsonc")))
+            setup1 = json.load(open(os.path.join(td, "_setup.json")))
+            # Plain redeploy preserves poller-only
+            rc2, rj2, ro2 = rr("deploy", "--skip-install")
+            wcfg2 = json.load(open(os.path.join(dep, "wrangler.jsonc")))
+            # admin-key + secrets in poller-only with ambient PARALLEL_API_KEY does NOT upload PARALLEL_API_KEY
+            rr("admin-key")
+            rc3, rj3, ro3 = rr("secrets", extra={"PARALLEL_API_KEY": "pk_ambient_should_not_upload"})
+            wr_st = json.load(open(st))
+            # Switch back to --full restores mandatory PARALLEL_WEBHOOK_SECRET
+            rc4, rj4, ro4 = rr("deploy", "--full", "--skip-install")
+            wcfg4 = json.load(open(os.path.join(dep, "wrangler.jsonc")))
+            rc5, _, ro5 = rr("secrets")
+            check("v0.7.0 relay.py: --poller-only persists across redeploy, skips Parallel secrets & ambient API key, --full restores strict secrets",
+                  rc1 == 0 and rj1.get("mode") == "poller-only" and wcfg1["vars"]["RELAY_MODE"] == "poller-only"
+                  and setup1["push"]["mode"] == "poller-only"
+                  and rc2 == 0 and rj2.get("mode") == "poller-only" and wcfg2["vars"]["RELAY_MODE"] == "poller-only"
+                  and rc3 == 0 and rj3.get("mode") == "poller-only" and rj3.get("set") == []
+                  and "PARALLEL_API_KEY" not in wr_st.get("secrets", {})
+                  and rc4 == 0 and rj4.get("mode") == "full" and wcfg4["vars"]["RELAY_MODE"] == "full"
+                  and rc5 != 0 and "PARALLEL_WEBHOOK_SECRET" in ro5,
+                  f"1={rj1} 2={rj2} 3={rj3} wr={wr_st.get('secrets')} 4={rj4} 5={ro5}")
+        finally:
+            shutil.rmtree(rd, ignore_errors=True)
+    finally:
+        e.close()

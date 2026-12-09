@@ -1,6 +1,6 @@
 // Tail Slap Worker entry. Logic lives in relay.ts; see the header there.
 import { DEDUP_TTL_S, FORWARD_TYPES, HEARTBEAT_TYPES, IDX_SEEN, type Env, type Seen, addIndex, admin, forward, freqH, health, isGone, json, missingSecrets,
-  retire, setLastError, staleAfterH, staleCheck, target, toleranceS, verifyDetail } from "./relay";
+  pollerOnly, retire, setLastError, staleAfterH, staleCheck, target, toleranceS, verifyDetail } from "./relay";
 import { runSchedules } from "./sched";
 
 export default {
@@ -9,8 +9,10 @@ export default {
     if (req.method === "GET" && (url.pathname === "/health" || url.pathname === "/")) return health(env);
     if (req.method !== "POST") return json(405, { error: "POST only (GET /health for status)" });
     if (url.pathname === "/admin/routes") return admin(req, env);
+    if (pollerOnly(env)) return json(503, { error: "Parallel webhooks are off on this poller-only relay (redeploy with --full and set PARALLEL_WEBHOOK_SECRET)" });
     const missing = missingSecrets(env);
     if (missing.length) return json(503, { error: "relay not configured", missing });
+    if (!env.PARALLEL_WEBHOOK_SECRET) return json(503, { error: "relay not configured", missing: ["PARALLEL_WEBHOOK_SECRET"] });
     const body = await req.text();
     const tol = toleranceS(env);
     const vr = await verifyDetail(req.headers, body, env.PARALLEL_WEBHOOK_SECRET!, Date.now() / 1000, tol);

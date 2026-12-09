@@ -1,6 +1,6 @@
 ---
 name: tracker-report
-kit_version: v0.6.2
+kit_version: v0.7.0
 description: >-
   Format and verify outbound messages before sending across Watch alerts, Watch
   digests, and curated reading lists. Use every time a fleet bot drafts a
@@ -9,7 +9,7 @@ description: >-
 ---
 # Tracker report
 
-Kit `v0.6.2`. `K=/workspace/trackers/kit/tracker.py`.
+Kit `v0.7.0`. `K=/workspace/trackers/kit/tracker.py`.
 Check `$K ext <slug> show` before drafting so you follow the story's output kind (`alert`, `digest`, or `reading-list`) and any custom sections, limits, or labeled signal.
 
 ## Universal hard floor (all output kinds)
@@ -34,11 +34,11 @@ why it matters to you: <one present-tense line tied to affects_you>
 ```
 
 Why each Watch rule exists:
-- **Opened web sources:** record every non-X link with `$K opened` after reading it so numbers and dates come from the actual source, not a snippet. Date facts by publish date (add `late catch` if >7 days old).
-- **Primary attribution on X facts:** X posts in `what changed` require either a corroborating opened web link or explicit primary attribution (`per @handle`) so rumors stay under `on x`, not presented as verified fact.
+- **Opened web sources:** record every non-X link with `$K opened` after actually reading the page (never a snippet or failed fetch) so numbers and dates come from the actual source. Date facts by publish date (add `late catch` if >7 days old).
+- **Primary attribution on X facts:** X posts in `what changed` require either a corroborating opened web link or explicit primary attribution (`per @handle`) only for primary/official handles in this story's `x.keep` so rumors stay under `on x` as unconfirmed. An X-only Watch can omit `on x` when primary facts are already under `what changed`.
 - **No re-alerting in `mode: both` digests:** recap items already alerted since the last digest in one line each under `already sent` (`$K digest <slug>` lists them).
 - **Opt-in labeled signal:** only when configured in `extensions.report.signal`, include one labeled line with the required disclaimer (`opinion, not advice`), one allowed label, confidence if required, and an opened source. Paired with a `what would flip it` section, it satisfies the `why it matters` check.
-- **Length & repeats:** keep alerts under 140 words and digests under 220 words (unless `extensions.report.max_words` / `digest_max_words` overrides). Review `lint` `repeats` and drop news already covered unless this story adds a new angle.
+- **Length & repeats:** keep alerts under 140 words and digests under 220 words (unless `extensions.report.max_words` / `digest_max_words` overrides). Review `lint` `repeats` (and run `$K sent <slug> check` early on X-only Watchers) and drop news already covered unless this story adds a new angle.
 
 ---
 
@@ -52,7 +52,7 @@ Why each Watch rule exists:
 
 Why each Reading List rule exists:
 - **One line per link:** pair every `[short title](url)` with a crisp personal relevance phrase (at least 2 words after the link, separated by `—`, `:`, or `-`) so every item earns its slot.
-- **X posts & direct links welcome:** first-hand X posts, threads, and curated web links are normal reads here (no `$K opened` web-extract requirement on reading-list items unless `require_opened: true` is opted in).
+- **X posts & direct links welcome:** first-hand X posts, threads, and curated web links are normal reads here (no `$K opened` page-read requirement on reading-list items unless `require_opened: true` is opted in).
 - **Skip chatty framing (`no_framing: true`):** start directly with the first header or bullet and end on the last item — no "Good morning!", "Here is today's digest:", or "Let me know if you want more."
 - **Flexible length by default:** send only what clears the bar; `max_items`, `min_items`, or `max_words` apply only when configured. On an empty day, stay silent and log `runlog --kind digest --result quiet`.
 - **Headline words allowed, commentary kept crisp:** third-party link titles can quote real headlines freely, while your own commentary stays free of slop and trading advice.

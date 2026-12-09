@@ -124,7 +124,7 @@ await assert.rejects(mod.staleCheck({ DEDUP }, Date.now()), /missing/); ok("cron
   const ADMIN = "adm_" + randomBytes(16).toString("hex");
   const renv = { PARALLEL_WEBHOOK_SECRET: secret, RELAY_ADMIN_KEY: ADMIN, ALLOWED_MONITOR_IDS: "", DEDUP };
   const A = (body, key = ADMIN) => new Request("https://relay.test/admin/routes", { method: "POST", body: JSON.stringify(body), headers: key ? { authorization: `Bearer ${key}` } : {} });
-  let [s, b] = await run(H(), renv); assert.equal(s, 200); assert.deepEqual(b.missing, []); assert.deepEqual(b.modes, { default: false, routes: true }); ok("admin key alone is a valid config (route mode)");
+  let [s, b] = await run(H(), renv); assert.equal(s, 200); assert.deepEqual(b.missing, []); assert.deepEqual(b.modes, { default: false, routes: true, webhooks: true }); ok("admin key alone is a valid config (route mode)");
   [s, b] = await run(H(), { ...renv, ROUTINE_SENDER_KEY: "sk_half" }); assert.equal(s, 503); assert.deepEqual(b.missing, ["ROUTINE_WEBHOOK_URL"]); ok("half-set default pair is reported even with an admin key");
   [s, b] = await run(A({ op: "list" }), env); assert.equal(s, 404); ok("admin endpoint off without RELAY_ADMIN_KEY");
   [s] = await run(A({ op: "list" }, "Bearer nope"), renv); assert.equal(s, 401); [s] = await run(A({ op: "list" }, ""), renv); assert.equal(s, 401); ok("wrong or missing admin key -> 401");
@@ -187,6 +187,70 @@ await assert.rejects(mod.staleCheck({ DEDUP }, Date.now()), /missing/); ok("cron
   assert.ok(!r3.alerted.includes("monitor_r2") && !r3.unrouted.includes("monitor_r2")); assert.ok(!kv.has("seen:monitor_r2")); assert.equal(calls.length, n0); ok("stale check skips (and drops) a tombstoned monitor's heartbeat");
   [s, b] = await run(A({ op: "put", monitor_id: "monitor_r1", url: "https://child1.test/hook", key: "sk_child_one_xx", tracker: "story-one" }), renv);
   assert.ok(!kv.has("gone:monitor_r1")); [s, b] = await run(req({ mon: "monitor_r1", meta: { tracker: "story-one", freq_h: "24" } }), renv); assert.equal(b.forwarded, true); ok("route put clears the tombstone (monitor re-adopted)");
+
+  // --- v0.7.0 explicit RELAY_MODE: full (Fail-Loud default) vs poller-only (zero Parallel secrets)
+  const fullNoSecret = { RELAY_ADMIN_KEY: ADMIN, ALLOWED_MONITOR_IDS: "", DEDUP };
+  [s, b] = await run(H(), fullNoSecret); assert.equal(s, 503); assert.deepEqual(b.missing, ["PARALLEL_WEBHOOK_SECRET"]);
+  [s, b] = await run(A({ op: "health" }), fullNoSecret); assert.equal(s, 503); assert.deepEqual(b.missing, ["PARALLEL_WEBHOOK_SECRET"]);
+  await assert.rejects(mod.staleCheck(fullNoSecret, Date.now()), /missing.*PARALLEL_WEBHOOK_SECRET/);
+  ok("full mode (default): route mode without PARALLEL_WEBHOOK_SECRET fails loud on health and cron");
+
+  const pkv = new Map();
+  const PDEDUP = {
+    get: async (k) => pkv.get(k) ?? null, put: async (k, v) => { pkv.set(k, v); }, delete: async (k) => { pkv.delete(k); },
+    list: async ({ prefix = "" } = {}) => ({ keys: [...pkv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
+  };
+  const penv = { RELAY_MODE: "poller-only", RELAY_ADMIN_KEY: ADMIN, DEDUP: PDEDUP };
+  [s, b] = await run(H(), penv); assert.equal(s, 200); assert.equal(b.ok, true); assert.deepEqual(b.missing, []); assert.deepEqual(b.modes, { default: false, routes: true, webhooks: false });
+  [s, b] = await run(A({ op: "health" }), penv); assert.equal(s, 200); assert.equal(b.ok, true); assert.equal(b.modes.webhooks, false);
+  ok("poller-only mode: public and admin health 200 with zero Parallel secrets (webhooks: false)");
+
+  [s, b] = await run(req({ mon: "monitor_r1" }), penv); assert.equal(s, 503); assert.match(b.error, /poller-only/);
+  [s, b] = await run(req({ type: "relay.forget", mon: "monitor_r1", meta: {} }), penv); assert.equal(s, 503); assert.match(b.error, /poller-only/);
+  ok("poller-only mode: POST / webhooks and signed relay.forget fail closed with 503");
+
+  const pMissing = { RELAY_MODE: "poller-only", DEDUP: PDEDUP };
+  [s, b] = await run(H(), pMissing); assert.equal(s, 503); assert.deepEqual(b.missing, ["ROUTINE_WEBHOOK_URL", "ROUTINE_SENDER_KEY"]);
+  await assert.rejects(mod.staleCheck(pMissing, Date.now()), /missing/);
+  ok("poller-only mode: still fails loud when delivery credentials are missing");
+
+  // sched_put guards: trigger refused in poller-only; x_profiles refused without PARALLEL_API_KEY
+  [s, b] = await run(A({ op: "sched_put", monitor_id: "monitor_t1", sched: { tracker: "t1", trigger: { hours: "8" } } }), { ...penv, PARALLEL_API_KEY: "pk_x" });
+  assert.equal(s, 409); assert.match(b.error, /full mode/);
+  const xsched = { tracker: "x1", pollers: [{ name: "xp", kind: "x_profiles", rules: [{ h: ["agency"], kw: ["launch"] }] }] };
+  [s, b] = await run(A({ op: "sched_put", monitor_id: "monitor_x1", sched: xsched }), renv);
+  assert.equal(s, 409); assert.match(b.error, /PARALLEL_API_KEY/);
+  [s, b] = await run(A({ op: "sched_put", monitor_id: "story_x1", sched: xsched }), penv);
+  assert.equal(s, 409); assert.match(b.error, /PARALLEL_API_KEY/);
+  ok("sched_put refuses monitor triggers in poller-only and refuses x_profiles without PARALLEL_API_KEY");
+
+  // End-to-end poller-only scheduled(): RSS poller on story_feed delivers source.new with zero Parallel secrets and zero cron errors
+  [s, b] = await run(A({ op: "put", monitor_id: "story_feed", url: "https://feedchild.test/hook", key: "sk_feed_child_xx", tracker: "feed", agent: "Feed Watch" }), penv);
+  assert.equal(s, 200);
+  [s, b] = await run(A({ op: "sched_put", monitor_id: "story_feed", sched: { tracker: "feed", pollers: [{ name: "news", kind: "feed", urls: ["https://feed.test/rss"], every_min: 10, min_gap_min: 0 }] } }), penv);
+  assert.equal(s, 200);
+  {
+    const realFetch = globalThis.fetch;
+    let rssXml = `<rss><channel><item><title>Initial item</title><link>https://feed.test/1</link></item></channel></rss>`;
+    const pcalls = [];
+    globalThis.fetch = async (u, init) => {
+      if (String(u) === "https://feed.test/rss") return new Response(rssXml, { status: 200 });
+      pcalls.push({ url: String(u), body: JSON.parse(init.body) });
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const t0 = Date.parse("2026-12-10T15:00:00Z");
+      await worker.scheduled({ scheduledTime: t0 }, penv, {});
+      assert.equal(pcalls.length, 0);
+      rssXml = `<rss><channel><item><title>New release</title><link>https://feed.test/2</link></item><item><title>Initial item</title><link>https://feed.test/1</link></item></channel></rss>`;
+      await worker.scheduled({ scheduledTime: t0 + 15 * 60_000 }, penv, {});
+      assert.equal(pcalls.length, 1);
+      assert.equal(pcalls[0].url, "https://feedchild.test/hook");
+      assert.equal(pcalls[0].body.type, "source.new");
+      assert.equal(pcalls[0].body.monitor_id, "story_feed");
+    } finally { globalThis.fetch = realFetch; }
+    ok("poller-only scheduled(): RSS poller on story_feed rings source.new with zero Parallel secrets and zero cron errors");
+  }
 }
 console.log(`all ${n} relay tests passed`);
 await import("./sched.mjs");

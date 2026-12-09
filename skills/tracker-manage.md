@@ -1,6 +1,6 @@
 ---
 name: tracker-manage
-kit_version: v0.6.2
+kit_version: v0.7.0
 description: >-
   List fleet bots and liveness, pause, resume, edit, eject, retire, or unenroll
   stories, inspect orphans and overdue runs, wind everything down, or report
@@ -8,13 +8,15 @@ description: >-
 ---
 # Manage stories
 
-Kit `v0.6.2`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
+Kit `v0.7.0`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
 Scope: child bots edit only their own story; Glimcastor forwards `host: child` requests via `SendToAgent` and acts directly on `host: parent` stories. Change or retire only the story the owner explicitly names.
 
 ## Inspect & check liveness (no watchdog routines)
 - **Fleet overview:** `$K list [--active]` prints one row per story with `profile`, `monitor_enabled`, `last_run`, `health` (`ok`, `starting`, `overdue`, `never_ran`, `error_streak`, `paused`, `retired`), routines, and extensions.
 - **Single story:** `$K status <slug>` prints detailed `health`, live monitor status (only if `monitor_enabled`), `retirement` mode, `budget_left`, `interest_profile`, `dedup`, and source error counts.
-- **Edit / pause / resume:** `$K set <slug> key=json ...`, `$K status <slug> paused` (slow Parallel monitor to `30d` if paused >1 week), `$K status <slug> active` (retired stories require `--reopen`). Eject to custom with `$K eject <slug> --yes`.
+- **Edit / pause / resume:** `$K set <slug> key=json ...`, `$K status <slug> paused` (slow Parallel monitor to `30d` only if `monitor_enabled` and paused >1 week), `$K status <slug> active` (retired stories require `--reopen`). Eject to custom with `$K eject <slug> --yes`.
+  - *Add a Parallel monitor to a Watch:* confirm cost, create the monitor with `install_id`, save `$K set <slug> monitor.id='"<id>"' monitor.frequency='"4h"' monitor.query='"<q>"'`, and baseline events.
+  - *Drop a Parallel monitor:* cancel it first (`parallel-cli monitor cancel <id>`), verify cancelled, then `$K set <slug> monitor.id=null monitor=null` (the kit refuses to forget a live monitor ID).
 
 ## Retire or unenroll a story
 Confirm the exact title first, then run:
@@ -29,12 +31,13 @@ Show `$K winddown --all --dry-run` first and wait for confirmation, then run `$K
 
 ## Orphans & attention
 Run `$K orphans` and follow each finding's `fix` after owner confirmation:
-- Monitor-free fleets skip Parallel scanning cleanly (`monitors_checked: false`, `clean: true`).
+- Monitor-free fleets skip Parallel scanning cleanly (`monitors_checked: false`, `clean: true`, `checks_complete: true`). If a mixed fleet's remote Parallel scan fails (`checks_complete: false`), surface the skipped reason and local findings without claiming verified-clean.
 - Monitors tagged with another install's `install_id` appear in `foreign_monitors` and are never cancelable from this box.
 - `orphans --cancel` refuses to run when `TRACKERS_DIR` has 0 local stories.
 - `attention` flags `overdue_stories` (missed run heartbeat or 3+ consecutive errors), `source_errors` (3+ failures), `shadow_overdue`, and `old_routines_left`.
 
 ## Cost & Tail Slap status
-- Monitor-free bots (`reading-list` / `custom` without a monitor): $0 Parallel cost.
-- Watchers: runs/day × $0.003 (lite) or $0.01 (base). Tail Slap runs on Cloudflare Free ($0).
+- **Monitor-free bots** (Watchers on X/RSS/SEC/URL/Yahoo/scripts/built-in web, Reading Lists, custom): **$0 external API cost**.
+- **On-demand Parallel** (any bot calling `parallel-cli search`/`extract`): **~$0.001/call on your Parallel account** (`$0` idle).
+- **Parallel monitors:** **runs/day × $0.003 (`lite`) or $0.01 (`base`)** (`4h` `lite` `~$0.54/mo`). **Tail Slap:** **$0 on Cloudflare Free** (works with `--poller-only` or `--full`).
 - Check Tail Slap via `python3 $RL health` (uses authenticated admin diagnostics when `_relay/admin.key` exists; `--public` probes public `/health`).

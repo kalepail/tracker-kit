@@ -1,9 +1,10 @@
 # tracker-kit
 
-Helper scripts that power **Glimcastor**, a Grok Bot parent orchestrator for read-only information bots: single-story
-[Parallel](https://parallel.ai) Watchers, monitor-free curated Reading Lists / Digests (such as Daily Digest), and
-custom/ejected read-only bots. Plain Python 3 (standard library only), plus a small Cloudflare Worker (TypeScript)
-called Tail Slap for optional real-time alerts.
+Helper scripts that power **Glimcastor**, a `$0`, zero-API-key Grok Bot parent orchestrator for read-only information
+bots: single-story Watchers (X search, RSS/Atom, SEC EDGAR, URL diffs, Yahoo prices, local scripts, scheduled web search,
+or optional [Parallel](https://parallel.ai) monitors), curated Reading Lists / Digests (such as Daily Digest), and
+custom/ejected read-only bots. Plain Python 3 (standard library only), plus an optional Cloudflare Worker (TypeScript)
+called Tail Slap for fast push alerts (works with or without Parallel).
 
 ## Glimcastor
 
@@ -16,11 +17,11 @@ The owl picks up faint signals; the beaver shapes the flow: the dam is catch-up,
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v0.6.2/install.sh -o /tmp/tracker-kit-install.sh \
-  && bash /tmp/tracker-kit-install.sh v0.6.2 /workspace/trackers/kit
+curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v0.7.0/install.sh -o /tmp/tracker-kit-install.sh \
+  && bash /tmp/tracker-kit-install.sh v0.7.0 /workspace/trackers/kit
 ```
 
-This installs the pinned release `v0.6.2` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
+This installs the pinned release `v0.7.0` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
 default (`TRACKER_KIT_ALLOW_BRANCH=1` is dev-only), supports optional `TRACKER_KIT_SHA256=<sha256>` tarball pinning,
 checks every file (including `CHARTER.md` and `skills/tracker-*.md`) against `SHA256SUMS`, keeps any previous copy as
 `kit.prev-<timestamp>`, and runs the offline self-check on the new copy before swapping it in (a failed check leaves
@@ -32,9 +33,18 @@ interest profiles, and bot-owned scripts live outside it (`_setup.json`, `_relay
 `<slug>/scripts/` under `/workspace/trackers/`), so an upgrade never touches them. Every bot on the box shares one kit,
 so upgrade once.
 
-Relay version: `RELAY_VERSION` stays `0.6.1` in v0.6.2 (no Worker redeploy needed when upgrading from v0.6.1; from older releases, minimal public `/health`, authenticated admin `health`, KV index keys eliminating cron `list()` ops, single retry on transient poller timeouts/5xx, `story_*` routes, 300s default webhook tolerance). Redeploy once after
-upgrading from pre-0.6.1: `python3 relay/relay.py deploy`, then `python3 relay/relay.py health`. Routes, heartbeats, and the admin
-key carry over and KV indexes auto-migrate on first run.
+Relay version: `RELAY_VERSION` is `0.7.0` (adds explicit `--poller-only` mode so RSS/SEC/Yahoo push pollers work with zero Parallel secrets, plus up-front `x_profiles` API-key validation). Existing `0.6.1` Workers stay 100% compatible with zero forced redeploy; redeploy (`python3 relay/relay.py deploy`, or `--poller-only`) only when upgrading from pre-`0.6.1` or enabling poller-only mode without Parallel. Routes, secrets, mode, and heartbeats carry over automatically.
+
+## v0.7.0: Zero-key Watchers & optional Parallel
+
+v0.7.0 removes Parallel as a default requirement for Watchers, onboarding, and Tail Slap — making **Grok Bot + `tracker-kit`** ($0, zero external API keys) the entire required core while keeping Parallel (on-demand search/extract or continuous monitors), personal X, and Tail Slap strictly opt-in:
+
+1. **Monitor-free `new` default (`--monitor` opt-in):** `tracker.py new` now creates `monitor: null` by default (`--no-monitor` kept as a backwards-compatible no-op); pass `--monitor` only when opting into a Parallel monitor. Existing `tracker.json` files with a `monitor` dict stay 100% unchanged.
+2. **First-class monitor-free Watchers:** `brief` routes by `profile` (`watch_shaped`), so X-only, RSS/SEC/URL/Yahoo/script, and scheduled-web Watchers get the `"<Title> Watch"` name, Watch description, `child-brief.md`, `sweep`/`digest` routines, quiet-hours `hold`, dynamic first-wake access checks, and `$0` billing notes.
+3. **X-only Watch & dedup hardening:** `xfilter` / `xargs` now honor per-source `x_search` `keep` / `min_likes` (normalizing leading `@`); Watch `lint` `repeats` now checks X-only bullets via `x:<status_id>`; `mode: both` digest `re-alert` checks now match canonical `link_keys` (`?s=20`, `twitter.com`, `utm_*`).
+4. **Safer lifecycle & degraded `orphans`:** `set` refuses dropping/disabling a live `monitor.id` and safely auto-initializes `monitor.*`; `orphans` degrades gracefully with local findings + `checks_complete: false` if `parallel-cli` is unavailable and flags source-less monitor-free Watchers in `incomplete_stories`; `winddown` fails verification (`verified_zero: false`) if a story's Tail Slap schedule cannot be verified due to a missing admin key; `source run --dry-run` no longer mutates `url` snapshots.
+5. **Poller-only Tail Slap (`RELAY_MODE="poller-only"`):** `relay.py deploy --poller-only` deploys Tail Slap for `feed`/`sec_edgar`/Yahoo `price` push on `story_<slug>` routes with zero Parallel secrets (while `--full` default preserves strict Fail-Loud checks on live Monitor Workers).
+6. **Just-in-time onboarding & skills:** Onboarding installs the kit and jumps straight to the user's first bot; X, Parallel (on-demand `~$0.001/call` or monitors), connectors, and Tail Slap are added only when a bot needs them.
 
 ## v0.6.0: Minimum core contract, optional modules & fleet hardening
 
@@ -80,7 +90,7 @@ Watchers — without forcing any unused module:
 
 ## One bot per story (v0.3)
 
-Glimcastor is the parent. He sets up the shared pieces (kit, Parallel, X, Tail Slap), runs intake for each story, and
+Glimcastor is the parent. He installs the shared kit (and pulls in optional X, Parallel, or Tail Slap only when a bot needs them), runs intake for each story, and
 creates one story bot per story ("<Story> Watch"), so each story gets its own timeline. The story bot owns its monitor,
 bar, reports and schedule, and creates its own routines on its first wake. `tracker.py brief <slug>` renders the story
 bot's name, profile description and first-wake brief from `templates/`. If a bot can't be created, Glimcastor hosts the
@@ -159,7 +169,7 @@ does both for every story, so no story needs its own Worker:
 - **Push sources.** Add `push` to an extension source (`rss`, `sec_edgar`, `price` with `via: "yahoo"`, or the
   relay-only `x_profiles`): `{"every_min": 10, "min_gap_min": 30, "hours": "6-22", "days": "weekdays"}`. Tail Slap polls it and
   rings the story's push routine with `{"type": "source.new", "source": <name>, "count": n}`, never content; the bot runs
-  `tracker.py source run <slug> --name <name> --force` (or, for `x_profiles`, `relay.py items <monitor> --source <name>`)
+  `tracker.py source run <slug> --name <name> --force` (or, for `x_profiles`, `relay.py items <route id> --source <name>`)
   and judges the items itself. `min_gap_min` batches a busy feed into fewer wakes. KV writes happen only on change.
 - **rss** takes `urls` (up to 20, e.g. news-search feeds) plus `exclude` and `source_match` (outlet allowlist; items
   without an outlet pass). The same headline from several feeds is one item.
@@ -233,7 +243,7 @@ Kit only (the relay stays `0.5.2`; no redeploy).
 
 ## Customizing a story
 
-Every story has a base (the monitor, the bar, X color, the report rules) and may have **extensions**: a declarative
+Every Watch has a baseline, a bar, at least one input (sources and/or an optional monitor), and report rules, and may have **extensions**: a declarative
 `extensions` block in `tracker.json` that the kit validates and the story bot follows on every run. Extensions override
 the defaults, except the **hard floor**, which no extension removes and `lint` enforces:
 
@@ -254,7 +264,7 @@ python3 tracker.py ext <slug> schema                     # the JSON schema
 |---|---|
 | `skills` | extra skills the story bot loads every run (e.g. a price-check skill it owns) |
 | `plugins` | plugins the bot needs (`name`, optional `id`, `why`); the brief tells it to check they're connected |
-| `sources` | extra pollers beyond Parallel, each with `name`, `type`, optional `every` (`30m`, `3h`, `1d`), `active_hours` (`story`, `always` or its own window), `first_run` (`baseline` default, or `emit`) |
+| `sources` | inputs the kit or bot fetches, each with `name`, `type`, optional `every` (`30m`, `3h`, `1d`), `active_hours` (`story`, `always` or its own window), `first_run` (`baseline` default on Watch/Custom, `emit` default on Reading List) |
 | `report` | `max_words`, `digest_max_words`, `require_why`, `style`, extra `sections` (`name`, `required`, `facts`, `in`), a labeled `signal`, and `lint` `ban` / `allow` word lists |
 | `calls` | named steps the bot runs on `sweep`, `push`, `digest` or `every` run (free text, or a `skill`), optionally with `limits` (`per_event`, `per_day`); shown in the brief and `status` |
 | `notes` | free text for the bot |
@@ -276,11 +286,13 @@ Source types. `tracker.py source run <slug>` fetches the kit-run ones when due a
 
 The bot runs the ones that need its own tools and records the results with `tracker.py source record <slug> <name> <json>`:
 - `x_search`: the built-in X search (read-only), filtered with `xfilter`, then recorded (deduped by post id).
+- `x_profiles`: Tail Slap polls X profile pages (via Parallel Extract, requires `push` and `PARALLEL_API_KEY`); bot pulls via `relay.py items <route id>`.
+- `bot_fetch`: bot-run personal signal, plugin read, or scheduled web search (built-in or on-demand Parallel), recorded via `source record` (`--empty` / `--error` supported).
 - `price`: a quote from a named tool or skill (`via`); the kit flags a move of `threshold_pct` or more vs the last
   alerted price (and vs `prev_close` when listed and no price alert went out today). Marking that event `alert` makes
   the price the new reference.
 
-A source's first run is a baseline. `source list <slug>` shows cadence, last run and errors; `orphans` lists a source
+Watch and Custom sources default to `first_run: "baseline"` (Reading Lists default to `"emit"`). `source list <slug>` shows cadence, last run and errors; `orphans` lists a source
 that failed 3 runs in a row.
 
 Signals. A story can opt into a labeled opinion, such as Crypto Watch's lean:
@@ -345,13 +357,15 @@ NVDA Watch (`--trigger 8`; its old Worker's 10-minute poller as three push sourc
 | `sign_probe.py` | Sends one request signed the way Parallel signs monitor webhooks. Reads `PARALLEL_WEBHOOK_SECRET` from the environment and never prints it. |
 | `relay/relay.py` | Deploys and operates Tail Slap on your own Cloudflare account: `doctor`, `subdomain`, `deploy`, `secrets`, `admin-key`, `route add/rm/ls/ping`, `sched put/get/rm`, `items`, `old-worker show/pause/resume`, `health`, `probe`, `forget`, `bundle`, `teardown`. |
 | `relay/src/` | The relay Worker. `index.ts` is the entry; `relay.ts` has the webhook logic; `sched.ts` the v0.5 run triggers and push pollers; `xpoll.ts` the X-profile poll (vendored from the old per-story Workers). |
-| `relay/test/run.mjs`, `relay/test/sched.mjs` | 107 offline Worker tests (`cd relay && npm i && npm test`). |
-| `tests/test_kit.py`, `tests/v040_tests.py` … `tests/v060_tests.py`, `tests/v060_daily_digest_parity.py` | Offline tests with a fake Parallel CLI, a fake Parallel SDK, a fake wrangler, a fake Tail Slap admin API, a fake Cloudflare schedules API and local EDGAR/Yahoo stand-ins. |
+| `relay/test/run.mjs`, `relay/test/sched.mjs` | 113 offline Worker tests (`cd relay && npm i && npm test`). |
+| `tests/test_kit.py`, `tests/v040_tests.py` … `tests/v070_tests.py`, `tests/v060_daily_digest_parity.py` | Offline tests with a fake Parallel CLI, a fake Parallel SDK, a fake wrangler, a fake Tail Slap admin API, a fake Cloudflare schedules API and local EDGAR/Yahoo stand-ins. |
 
 ## Tail Slap (the real-time Cloudflare relay)
 
-Beavers slap their tails as an alarm; Tail Slap is the doorbell between Parallel and the bot. Parallel signs its monitor webhooks (Standard Webhooks HMAC) but can't add HTTP headers. A Grok Bot routine
-webhook only accepts `Authorization: Bearer <sender key>`. The relay sits between them:
+Beavers slap their tails as an alarm; Tail Slap is the optional Cloudflare push doorbell for fast pollers (`story_*`
+routes in `--poller-only` mode, no Parallel account required) and Parallel monitor webhooks (`monitor_*` routes in
+`--full` mode). Parallel signs its monitor webhooks (Standard Webhooks HMAC) but can't add HTTP headers; a Grok Bot
+routine webhook only accepts `Authorization: Bearer <sender key>`. The relay sits between them:
 
 - It verifies Parallel's signature, dedups on `webhook-id` in KV, and forwards a small doorbell
   (`tracker`, `type`, `monitor_id`, `event_group_id`) to the routine with the bearer key. It forwards
@@ -386,9 +400,9 @@ Deploy (Cloudflare free plan is enough):
 ```bash
 export CLOUDFLARE_API_TOKEN=...   # scoped token: Workers Scripts Edit, Workers KV Storage Edit, Account Settings Read
 python3 relay/relay.py doctor                 # proves the token can reach the account; lists the accounts it sees if not
-python3 relay/relay.py deploy                 # npm install + tests + KV + wrangler.jsonc + deploy; prints the URL
-python3 relay/relay.py admin-key             # route mode: 0600 key file on the box + RELAY_ADMIN_KEY on the Worker
-PARALLEL_WEBHOOK_SECRET=... python3 relay/relay.py secrets   # add ROUTINE_WEBHOOK_URL + ROUTINE_SENDER_KEY for a default route
+python3 relay/relay.py deploy                 # --poller-only for zero-Parallel RSS/SEC/price push, or default --full
+python3 relay/relay.py admin-key              # route mode: 0600 key file on the box + RELAY_ADMIN_KEY on the Worker
+PARALLEL_WEBHOOK_SECRET=... python3 relay/relay.py secrets   # only needed in --full mode (Parallel webhooks)
 python3 relay/relay.py health https://tail-slap.<you>.workers.dev/ --wait 60
 python3 relay/relay.py probe  https://tail-slap.<you>.workers.dev/   # default route only; story bots use `route ping`
 python3 relay/relay.py teardown --yes         # Worker + KV + admin key file, then re-lists: verified_zero

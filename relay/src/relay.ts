@@ -20,17 +20,18 @@
 
 import { dropSched, liveness, schedHealth, validate } from "./sched";
 
-export const RELAY_VERSION = "0.6.1";
+export const RELAY_VERSION = "0.7.0";
 
 export interface Env {
   DEDUP: KVNamespace;
-  PARALLEL_WEBHOOK_SECRET?: string; // secret (whsec_...), Parallel Settings -> Webhooks
+  PARALLEL_WEBHOOK_SECRET?: string; // secret (whsec_...), Parallel Settings -> Webhooks (required in full mode)
   ROUTINE_WEBHOOK_URL?: string;     // secret, the bot's tracker-push routine URL
   ROUTINE_SENDER_KEY?: string;      // secret, that routine's sender key
   RELAY_ADMIN_KEY?: string;         // secret, bearer for /admin/routes (route mode)
   ALLOWED_MONITOR_IDS?: string;     // optional var: comma list; empty = accept any monitor carrying metadata.tracker
   PARALLEL_API_KEY?: string;        // optional secret (v0.5): scheduled run triggers and the x_profiles poller (Parallel Extract)
   WEBHOOK_TOLERANCE_S?: string;     // optional var (v0.6.0): Standard Webhooks timestamp tolerance in seconds (default 300)
+  RELAY_MODE?: string;              // optional var (v0.7.0): "full" (default) or "poller-only" (no Parallel webhooks)
 }
 
 export interface Route { url: string; key: string; tracker: string; agent: string; at: string }
@@ -130,16 +131,27 @@ export async function verify(h: Headers, body: string, secret: string, nowS = Da
   return (await verifyDetail(h, body, secret, nowS, tolS)) === "ok";
 }
 
-// Needs the Parallel secret plus a way to deliver: the default routine pair, the admin key (routes), or both.
+export function pollerOnly(env: Env): boolean {
+  return (env.RELAY_MODE ?? "").trim().toLowerCase() === "poller-only";
+}
+
+// Needs the Parallel secret (unless RELAY_MODE=poller-only) plus a way to deliver: the default routine pair, the admin key (routes), or both.
 // A half-set default pair is always reported, so a typo can't silently drop the default route.
 export function missingSecrets(env: Env): string[] {
-  const m: string[] = []; if (!env.PARALLEL_WEBHOOK_SECRET) m.push("PARALLEL_WEBHOOK_SECRET");
+  const m: string[] = [];
+  if (!pollerOnly(env) && !env.PARALLEL_WEBHOOK_SECRET) m.push("PARALLEL_WEBHOOK_SECRET");
   const u = !!env.ROUTINE_WEBHOOK_URL, k = !!env.ROUTINE_SENDER_KEY;
   if (u !== k) m.push(u ? "ROUTINE_SENDER_KEY" : "ROUTINE_WEBHOOK_URL");
   else if (!u && !env.RELAY_ADMIN_KEY) m.push("ROUTINE_WEBHOOK_URL", "ROUTINE_SENDER_KEY");
   return m;
 }
-export function modes(env: Env) { return { default: !!(env.ROUTINE_WEBHOOK_URL && env.ROUTINE_SENDER_KEY), routes: !!env.RELAY_ADMIN_KEY }; }
+export function modes(env: Env) {
+  return {
+    default: !!(env.ROUTINE_WEBHOOK_URL && env.ROUTINE_SENDER_KEY),
+    routes: !!env.RELAY_ADMIN_KEY,
+    webhooks: !pollerOnly(env) && !!env.PARALLEL_WEBHOOK_SECRET,
+  };
+}
 
 export async function getRoute(env: Env, mid: string): Promise<Route | null> {
   // cacheTtl 30 is KV's minimum (default 60): a read that missed before `route add` is cached per location, so the shortest
@@ -204,6 +216,7 @@ export async function forward(to: Target, out: Record<string, unknown>, o: Forwa
 export async function staleCheck(env: Env, now = Date.now()): Promise<{ checked: number; alerted: string[]; errors: string[]; unrouted: string[] }> {
   const res = { checked: 0, alerted: [] as string[], errors: [] as string[], unrouted: [] as string[] };
   if (missingSecrets(env).length) throw new Error(`relay not configured: missing ${missingSecrets(env).join(", ")}`);
+  if (pollerOnly(env)) return res;
   const mids = await readIndex(env, IDX_SEEN, "seen:");
   for (const mid of mids) {
     res.checked++;
@@ -307,7 +320,10 @@ export async function admin(req: Request, env: Env): Promise<Response> {
     if (await isGone(env, mid)) return json(409, { error: "monitor is retired; put its route first to re-adopt it" });
     let sc; try { sc = validate(b.sched); } catch (e: any) { return json(400, { error: String(e?.message ?? e) }); }
     if (sc.trigger && mid.startsWith("story_")) return json(400, { error: "run triggers require a Parallel monitor_... id (pollers work on story_...)" });
+    if (sc.trigger && pollerOnly(env)) return json(409, { error: "run triggers require full mode (redeploy with --full and set PARALLEL_WEBHOOK_SECRET + PARALLEL_API_KEY)" });
     if (sc.trigger && !env.PARALLEL_API_KEY) return json(409, { error: "triggers need the PARALLEL_API_KEY relay secret (relay.py secrets)" });
+    if ((sc.pollers ?? []).some((p) => p.kind === "x_profiles") && !env.PARALLEL_API_KEY)
+      return json(409, { error: "x_profiles pollers need the PARALLEL_API_KEY relay secret (relay.py secrets --only PARALLEL_API_KEY)" });
     const had = (await env.DEDUP.get(`sched:${mid}`)) !== null;
     await env.DEDUP.put(`sched:${mid}`, JSON.stringify(sc)); await addIndex(env, IDX_SCHED, "sched:", mid);
     return json(200, { ok: true, monitor_id: mid, tracker: sc.tracker, replaced: had, trigger: sc.trigger, pollers: (sc.pollers ?? []).map((p) => p.name) });

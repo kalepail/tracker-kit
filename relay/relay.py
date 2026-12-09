@@ -242,8 +242,21 @@ def ensure_kv(title):
 
 def strip_jsonc(s): return re.sub(r"^\s*//.*$", "", s, flags=re.M)
 
+def saved_relay_mode(name):
+    p_ = os.path.join(TRACKERS, "_setup.json")
+    try:
+        push = (json.load(open(p_)).get("push") or {}) if os.path.exists(p_) else {}
+    except (OSError, ValueError):
+        return "full"
+    if isinstance(push, dict) and (push.get("worker") or DEFAULT_NAME) == name and push.get("mode") == "poller-only":
+        return "poller-only"
+    return "full"
+
 def cmd_deploy(a):
     a.name = worker_name(a.name); aid = account_id()
+    if getattr(a, "poller_only", False) and getattr(a, "full", False):
+        die("cannot pass both --poller-only and --full")
+    mode = "poller-only" if getattr(a, "poller_only", False) else ("full" if getattr(a, "full", False) else saved_relay_mode(a.name))
     os.makedirs(DEPLOY, exist_ok=True)
     for sub in ("src", "test"):
         shutil.rmtree(os.path.join(DEPLOY, sub), ignore_errors=True)
@@ -257,6 +270,7 @@ def cmd_deploy(a):
     kv_id, created = ensure_kv(f"{a.name}-dedup")
     cfg = json.loads(strip_jsonc(open(os.path.join(KIT_RELAY, "wrangler.jsonc.example")).read()))
     cfg.update({"name": a.name, "account_id": aid}); cfg["kv_namespaces"][0]["id"] = kv_id
+    cfg.setdefault("vars", {})["RELAY_MODE"] = mode
     with open(os.path.join(DEPLOY, "wrangler.jsonc"), "w") as f: json.dump(cfg, f, indent=1)
     r = wr(["deploy"], check=False, cwd=DEPLOY)
     txt = r.stdout + r.stderr
@@ -266,17 +280,17 @@ def cmd_deploy(a):
         die("wrangler deploy failed: " + scrub(txt[-1500:]))
     m = re.search(r"https://[a-z0-9\-\.]+\.workers\.dev", txt)
     url = (m.group(0) + "/") if m else None
-    rv = relay_version(); rec = record_deploy(a.name, rv, aid, url)
-    audit_log("deploy", worker=a.name, account_id=aid, kv_id=kv_id, relay_version=rv, url=url)
-    out({"ok": True, "name": a.name, "url": url, "account_id": aid, "kv_id": kv_id, "kv_created": created,
+    rv = relay_version(); rec = record_deploy(a.name, rv, aid, url, mode=mode)
+    audit_log("deploy", worker=a.name, account_id=aid, kv_id=kv_id, relay_version=rv, url=url, mode=mode)
+    out({"ok": True, "name": a.name, "url": url, "account_id": aid, "kv_id": kv_id, "kv_created": created, "mode": mode,
          "deploy_dir": DEPLOY, "cron": cfg["triggers"]["crons"], "relay_version": rv, **({"setup_updated": rec} if rec else {})})
 
 def relay_version():
     try: return open(os.path.join(KIT_RELAY, "src", "relay.ts")).read().split('RELAY_VERSION = "', 1)[1].split('"', 1)[0]
     except (OSError, IndexError): return None
 
-def record_deploy(name, version, aid=None, url=None):
-    """v0.5.2/v0.6.1: keep push.version, pinned push.account_id, and fresh push.relay_url in _setup.json under _global.lock."""
+def record_deploy(name, version, aid=None, url=None, mode=None):
+    """v0.5.2/v0.6.1/v0.7.0: keep push.version, push.mode, pinned push.account_id, and fresh push.relay_url in _setup.json under _global.lock."""
     if not version: return None
     import fcntl
     p_ = os.path.join(TRACKERS, "_setup.json")
@@ -299,10 +313,11 @@ def record_deploy(name, version, aid=None, url=None):
             push["version"] = version; push["deployed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             if aid: push["account_id"] = aid
             if url and not push.get("relay_url"): push["relay_url"] = url
+            if mode: push["mode"] = mode
             tmp = p_ + ".tmp"
             with open(tmp, "w") as h: json.dump(s, h, indent=1)
             os.replace(tmp, p_)
-            return {"push.version": version, **({"push.account_id": aid} if aid else {}), **({"push.relay_url": push["relay_url"]} if push.get("relay_url") == url and url else {})}
+            return {"push.version": version, **({"push.mode": mode} if mode else {}), **({"push.account_id": aid} if aid else {}), **({"push.relay_url": push["relay_url"]} if push.get("relay_url") == url and url else {})}
         finally:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
@@ -353,6 +368,23 @@ def cmd_secrets(a):
     if a.routine_id and not os.environ.get("ROUTINE_SENDER_KEY"):
         os.environ["ROUTINE_SENDER_KEY"] = resolve_key(a.routine_id, a.routine_url)[0]
     pair = [k for k in SECRETS[1:] if os.environ.get(k)]
+    mode = saved_relay_mode(a.name)
+    if mode == "poller-only":
+        missing = []
+        if len(pair) == 1: missing += [k for k in SECRETS[1:] if k not in pair]
+        elif not pair and not os.path.exists(admin_key_file()): missing += SECRETS[1:]
+        if missing:
+            die("missing env vars (send a secret card for each): " + ", ".join(missing) +
+                (". Or route mode: run `relay.py admin-key` first; each story bot then adds its own route." if not pair else ""))
+        if not pair:
+            return out({"ok": True, "set": [], "default_route": False, "mode": "poller-only",
+                        "note": "poller-only relay needs no Parallel secrets; ready for feed/sec_edgar/price pollers"})
+        aid = account_id(); done = []
+        for k in pair:
+            wr(["secret", "put", k, "--name", a.name], stdin=os.environ[k])
+            done.append(k)
+        audit_log("secrets", worker=a.name, account_id=aid, set=done, mode="poller-only")
+        return out({"ok": True, "set": done, "default_route": True, "mode": "poller-only"})
     missing = [] if os.environ.get("PARALLEL_WEBHOOK_SECRET") else ["PARALLEL_WEBHOOK_SECRET"]
     if len(pair) == 1: missing += [k for k in SECRETS[1:] if k not in pair]
     elif not pair and not os.path.exists(admin_key_file()): missing += SECRETS[1:]
@@ -363,8 +395,8 @@ def cmd_secrets(a):
     for k in ["PARALLEL_WEBHOOK_SECRET", *pair, *(["PARALLEL_API_KEY"] if os.environ.get("PARALLEL_API_KEY") else [])]:
         wr(["secret", "put", k, "--name", a.name], stdin=os.environ[k])
         done.append(k)
-    audit_log("secrets", worker=a.name, account_id=aid, set=done)
-    out({"ok": True, "set": done, "default_route": bool(pair)})
+    audit_log("secrets", worker=a.name, account_id=aid, set=done, mode="full")
+    out({"ok": True, "set": done, "default_route": bool(pair), "mode": "full"})
 
 def read_admin_key():
     f = admin_key_file()
@@ -586,7 +618,7 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     sp.add_parser("doctor").set_defaults(f=cmd_doctor)
     s = sp.add_parser("subdomain"); s.add_argument("name"); s.set_defaults(f=cmd_subdomain)
-    d = sp.add_parser("deploy"); d.add_argument("--name"); d.add_argument("--skip-install", action="store_true"); d.set_defaults(f=cmd_deploy)
+    d = sp.add_parser("deploy"); d.add_argument("--name"); d.add_argument("--skip-install", action="store_true"); d.add_argument("--poller-only", action="store_true", help="deploy without Parallel webhook ingress (RSS/SEC/price pollers only)"); d.add_argument("--full", action="store_true", help="deploy in full mode (Parallel webhooks + pollers)"); d.set_defaults(f=cmd_deploy)
     x = sp.add_parser("secrets"); x.add_argument("--name"); x.add_argument("--routine-id"); x.add_argument("--routine-url"); x.add_argument("--only"); x.set_defaults(f=cmd_secrets)
     sc = sp.add_parser("sched"); sc.add_argument("op", choices=["put", "get", "rm"]); sc.add_argument("monitor_id"); sc.add_argument("--file"); sc.add_argument("--relay"); sc.set_defaults(f=cmd_sched)
     it = sp.add_parser("items"); it.add_argument("monitor_id"); it.add_argument("--source", required=True); it.add_argument("--clear", action="store_true"); it.add_argument("--relay"); it.set_defaults(f=cmd_items)

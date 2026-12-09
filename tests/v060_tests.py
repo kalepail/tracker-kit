@@ -437,7 +437,7 @@ def _v062_e2e_checks(check, Env, TK):
         # 3. Watch description has no double period + explicit retirement.mode="retire"; watch refuses --report-kind reading-list
         wb, _, _, _ = R("new", "w-bad-rk", "--title", "Bad Watch", "--mode", "event", "--profile", "watch",
                         "--report-kind", "reading-list", "--affects", "test.", extra=ex)
-        wo, _, _, _ = R("new", "w-dot", "--title", "Dot Watch", "--mode", "event", "--profile", "watch",
+        wo, _, _, _ = R("new", "w-dot", "--title", "Dot Watch", "--mode", "event", "--profile", "watch", "--monitor",
                         "--affects", "Hits our workers deploys.", extra=ex)
         _, br_w, _, _ = R("brief", "w-dot", extra=ex)
         cfg_w = json.load(open(os.path.join(T, "w-dot", "tracker.json")))

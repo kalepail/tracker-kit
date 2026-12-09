@@ -56,7 +56,7 @@ def main():
     ap.add_argument("--keep", default=""); ap.add_argument("--max-chars", type=int, default=240)
     ap.add_argument("--no-commit", action="store_true")
     a = ap.parse_args()
-    keep = {h.strip().lower() for h in a.keep.split(",") if h.strip()}
+    keep = {h.strip().lstrip("@").lower() for h in a.keep.split(",") if h.strip().lstrip("@")}
     kw = re.compile(a.kw, re.I) if a.kw else None
     st = {"since_id": {}, "seen": []}
     with state_lock(a.state):
