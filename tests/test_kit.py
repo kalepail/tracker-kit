@@ -573,6 +573,11 @@ def install_test():
         sums = os.path.join(KIT, "SHA256SUMS")
         listed = [l.split(None, 1)[1].strip().lstrip("*") for l in open(sums) if l.strip()]
         ok_sums = subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=KIT, capture_output=True, text=True).returncode == 0
+        if ok_sums and os.path.exists(os.path.join(KIT, ".git")):
+            gl = subprocess.run(["git", "ls-files"], cwd=KIT, capture_output=True, text=True)
+            if gl.returncode == 0:
+                tracked = {x.strip() for x in gl.stdout.splitlines() if x.strip() and x.strip() != "SHA256SUMS"}
+                ok_sums = tracked == set(listed)
         check("SHA256SUMS matches every file in this kit (regenerate it after edits)", ok_sums)
         if not ok_sums: return
         def tarball(name, mutate=None, extra=None):
