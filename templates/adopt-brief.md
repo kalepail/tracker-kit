@@ -5,7 +5,7 @@ Set up for you: {{trackers_dir}}/{{slug}}/ with tracker.json, baseline.md (your 
 
 {{ext_block}}
 
-Do now, using the tracker-child skill with slug {{slug}} (section "Adopted story"):
+Do now, using the tracker-child skill with slug {{slug}} (section "Shadow run & cutover"):
 1. Prove access (tracker-child step 1), plus every skill and plugin the extensions list.
 2. Fill in what I couldn't import: the bar (`tracker.py set {{slug}} bar.material='[...]' bar.noise='[...]'`) and X config, from your old notes. Move your extra checks into extensions (`tracker.py ext {{slug}} add sources|calls|skills ...`) so they run through the kit.
 3. Create your kit routines: {{cron_line}}. Every prompt starts with the gate line from tracker-child, with `--kind`. Record each one with `tracker.py routine {{slug}} <kind> --id <id>`, where <kind> is digest, sweep or push.

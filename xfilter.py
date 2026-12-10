@@ -42,10 +42,14 @@ def load(fn):
     m = re.search(r"Full text: (/[^\s]+\.txt)", s)
     if m and "omitted" in s and os.path.exists(m.group(1)):
         s = open(m.group(1)).read()
-    i = s.find('{"')
-    if i < 0:
+    try:
+        return json.loads(s)
+    except ValueError:
+        pass
+    m2 = re.search(r'\{\s*"', s)
+    if not m2:
         raise SystemExit(f"no JSON in {fn}: {s[:200]!r}")
-    d, _ = json.JSONDecoder(strict=False).raw_decode(s[i:])
+    d, _ = json.JSONDecoder(strict=False).raw_decode(s[m2.start():])
     return d
 
 def main():
@@ -62,11 +66,12 @@ def main():
     with state_lock(a.state):
         if a.state and os.path.exists(a.state):
             st = json.load(open(a.state)); st.setdefault("since_id", {}); st.setdefault("seen", [])
-        seen = set(st["seen"]); newest = 0; total = new = shown = 0; ids = []
+        seen = set(st["seen"]); newest = 0; total = new = shown = 0; ids = []; errors_seen = 0
         for fn in a.files:
             d = load(fn)
-            if d.get("errors") and not d.get("data"):
-                print("ERRORS", json.dumps(d.get("errors"))[:300])
+            if (d.get("errors") and not d.get("data")) or (isinstance(d.get("status"), int) and d["status"] >= 400 and "data" not in d):
+                print("ERRORS", json.dumps(d.get("errors") or d)[:300])
+                errors_seen += 1
             users = {u["id"]: u for u in d.get("includes", {}).get("users", [])}
             for p in d.get("data", []):
                 total += 1; pid = p["id"]; newest = max(newest, int(pid))
@@ -93,7 +98,9 @@ def main():
             with open(tmp, "w") as f:
                 json.dump(st, f); f.flush(); os.fsync(f.fileno())
             os.replace(tmp, a.state)
-        print(f"META query={a.query} newest_id={newest or st['since_id'].get(a.query)} posts={total} new={new} shown={shown}")
+        print(f"META query={a.query} newest_id={newest or st['since_id'].get(a.query)} posts={total} new={new} shown={shown}" + (f" errors={errors_seen}" if errors_seen else ""))
+        if errors_seen > 0 and total == 0:
+            sys.exit(4)
 
 if __name__ == "__main__":
     main()

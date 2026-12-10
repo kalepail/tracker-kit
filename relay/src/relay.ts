@@ -11,7 +11,7 @@
 //   - FAIL LOUD: KV is required. Any KV or forward failure returns 5xx so Parallel retries (up to 48h).
 //   - Missing secrets -> 503 naming them (never values). /health -> 503 unless every secret is set and a KV probe works.
 //   - Heartbeat: every verified webhook from a tracker monitor (completions too) records seen:<monitor_id> (newest webhook time wins).
-//     An hourly cron sends ONE relay.stale doorbell per silent episode (no webhook for max(2*freq_h, freq_h+3) hours)
+//     A 10-minute cron sends ONE relay.stale doorbell per silent episode (no webhook for max(2*freq_h, freq_h+3) hours)
 //     and one relay.recovered when that monitor speaks again.
 //   - relay.forget (signed with the same secret) drops a cancelled monitor from the heartbeat list.
 //   - route del and relay.forget leave a tombstone (gone:<monitor_id>, 30 days): a late webhook from that monitor is
@@ -20,7 +20,7 @@
 
 import { dropSched, liveness, schedHealth, validate } from "./sched";
 
-export const RELAY_VERSION = "0.7.1";
+export const RELAY_VERSION = "0.7.2";
 
 export interface Env {
   DEDUP: KVNamespace;

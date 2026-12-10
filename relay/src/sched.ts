@@ -8,7 +8,7 @@
 //   {type: "source.new", source: <poller name>, count}; the bot fetches and verifies the items itself (kit `source run`, or
 //   `relay.py items` for x_profiles). No route yet: nothing rings, the count waits in KV (`pending`) and the next ring carries it.
 // KV writes happen only on change (free plan: 1000 writes/day).
-import { type Env, IDX_SCHED, RELAY_VERSION, delIndex, forward, readIndex, setLastError, target } from "./relay";
+import { type Env, IDX_SCHED, RELAY_VERSION, delIndex, forward, pollerOnly, readIndex, setLastError, target } from "./relay";
 import { runXPoll, type Rule } from "./xpoll";
 
 export type Kind = "feed" | "sec_edgar" | "price" | "x_profiles";
@@ -149,6 +149,7 @@ async function ring(env: Env, mid: string, s: Sched, out: Record<string, unknown
 
 // ---------- trigger ----------
 export async function runTrigger(env: Env, mid: string, s: Sched, now: number): Promise<string> {
+  if (pollerOnly(env)) return "idle";
   const t = s.trigger!; const l = local(now, t.tz);
   if (!parseDays(t.days).has(l.dow) || !parseHours(t.hours).has(l.hour) || l.minute < (t.minute ?? 0)) return "idle";
   const slot = `${l.date}T${String(l.hour).padStart(2, "0")}`;
@@ -183,6 +184,7 @@ async function staleRing(env: Env, mid: string, s: Sched, why: string, flag: str
 }
 // A triggered run must answer (any webhook) within 2h. Flag = the trigger time, so the heartbeat's "recovered" check works.
 export async function triggerStale(env: Env, mid: string, s: Sched, now: number): Promise<boolean> {
+  if (pollerOnly(env)) return false;
   const t = await getJ<Trig>(env, `trig:${mid}`); if (!t?.ok || !t.at) return false;
   if (now - Date.parse(t.at) < TRIGGER_STALE_H * 3_600_000) return false;
   const seen = await getJ<{ last_at: string }>(env, `seen:${mid}`); if (!seen) return false; // not hooked yet: nothing to compare
@@ -208,7 +210,20 @@ export function feedItems(xml: string): { id: string; title: string; source: str
   const out: { id: string; title: string; source: string }[] = [];
   for (const m of xml.matchAll(/<(item|entry)\b[\s\S]*?<\/\1>/gi)) {
     const b = m[0]; const tag = (t: string) => ent(b.match(new RegExp(`<${t}\\b[^>]*>([\\s\\S]*?)</${t}>`, "i"))?.[1] ?? "");
-    const link = tag("link") || (b.match(/<link\b[^>]*href="([^"]+)"/i)?.[1] ?? "");
+    let link = tag("link");
+    if (!link) {
+      const links = [...b.matchAll(/<link\b([^>]*)>/gi)].map((x) => {
+        const a = x[1];
+        return {
+          href: a.match(/\bhref=["']([^"']+)["']/i)?.[1] ?? "",
+          rel: (a.match(/\brel=["']([^"']+)["']/i)?.[1] ?? "alternate").toLowerCase(),
+          type: (a.match(/\btype=["']([^"']+)["']/i)?.[1] ?? "").toLowerCase(),
+        };
+      }).filter((l) => l.href);
+      link = (links.find((l) => l.rel === "alternate" && (!l.type || l.type.includes("html")))
+        ?? links.find((l) => l.rel === "alternate")
+        ?? links[0])?.href ?? "";
+    }
     const id = tag("guid") || tag("id") || link; const title = tag("title");
     if (id && title) out.push({ id: canonUrl(ent(id)).slice(0, 300), title, source: tag("source") || tag("News:Source") });
   }
@@ -230,20 +245,28 @@ async function getText(url: string, ua = UA): Promise<string> {
 // returns new item count (0 on the seeding run) and the state to keep
 async function pollFeed(p: Poller, st: PState): Promise<{ n: number; seen: string[]; errs: string[] }> {
   const m = p.match ? new RegExp(p.match, "i") : null, x = p.exclude ? new RegExp(p.exclude, "i") : null, sm = p.source_match ? new RegExp(p.source_match, "i") : null;
-  const seen = new Set(st.fseen ?? []); const first = st.fseen === undefined; let n = 0; const errs: string[] = [];   // fseen (v0.5 keys); a legacy seen list reseeds once
+  const oldList = st.fseen ?? [];
+  const seen = new Set(oldList); const first = st.fseen === undefined; let n = 0; const errs: string[] = [];   // fseen (v0.5 keys); a legacy seen list reseeds once
+  const curKeys: string[] = []; const curSet = new Set<string>();
+  const addCur = (k: string) => { if (!curSet.has(k)) { curSet.add(k); curKeys.push(k); } };
   const res = await Promise.allSettled(p.urls!.map((u) => getText(u)));
   res.forEach((r, i) => {
     if (r.status === "rejected") { errs.push(String(r.reason?.message ?? r.reason)); return; }
     for (const it of feedItems(r.value)) {
       if ((m && !m.test(it.title)) || (x && x.test(it.title)) || (sm && it.source && !sm.test(it.source))) continue;
       const tk = titleKey(it.title);   // the same headline behind different links across queries is one item
+      addCur(it.id); addCur(tk);
       if (!seen.has(it.id) && !seen.has(tk)) { if (!first) n++; }
       seen.add(it.id); seen.add(tk);
     }
     void i;
   });
   if (errs.length === p.urls!.length) throw new Error(errs.join("; "));
-  return { n, seen: [...seen].slice(-800), errs };
+  if (!curKeys.length) return { n, seen: oldList, errs };
+  const cap = Math.min(20000, Math.max(800, errs.length ? oldList.length + curKeys.length : curKeys.length + 200));
+  const oldOnly = oldList.filter((k) => !curSet.has(k));
+  const keepOld = Math.max(0, cap - curKeys.length);
+  return { n, seen: [...(keepOld ? oldOnly.slice(-keepOld) : []), ...curKeys.slice(0, cap)], errs };
 }
 async function pollSec(p: Poller, st: PState): Promise<{ n: number; seen: string[] }> {
   const cik = String(p.cik).padStart(10, "0");
@@ -355,7 +378,7 @@ export async function runSchedules(env: Env, now = Date.now()): Promise<{ scheds
     if (!s) continue;
     out.scheds++; const did: string[] = (out.did[mid] = []);
     const jobs: Promise<string>[] = [];
-    if (s.trigger) jobs.push(runTrigger(env, mid, s, now).then((r) => `trigger ${r}`), triggerStale(env, mid, s, now).then((r) => (r ? "stale rang" : "")));
+    if (s.trigger && !pollerOnly(env)) jobs.push(runTrigger(env, mid, s, now).then((r) => `trigger ${r}`), triggerStale(env, mid, s, now).then((r) => (r ? "stale rang" : "")));
     for (const p of s.pollers ?? []) jobs.push(runPoller(env, mid, s, p, now));
     for (const r of await Promise.allSettled(jobs)) {
       if (r.status === "fulfilled") { if (r.value && !/^(idle|not-due|none|done|trigger idle|trigger done)$/.test(r.value)) did.push(r.value); }

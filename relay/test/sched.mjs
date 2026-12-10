@@ -201,4 +201,31 @@ calls.length = 0;
 await assert.rejects(S.runPoller(env, M, { tracker: "x" }, { name: "nf", kind: "feed", urls: ["https://missing.example/rss"] }, ET("2026-12-10T14:00:00")), /404/);
 assert.equal(calls.filter((c) => c.url === "https://missing.example/rss").length, 1);
 ok("getText(): HTTP 404 fails immediately with exactly 1 fetch (no 4xx retry)");
+
+// --- v0.7.2 K-01: large newest-first RSS feed (>800 items) never evicts top items or re-alerts
+const M_BIG = "monitor_big";
+await A({ op: "put", monitor_id: M_BIG, url: "https://bot.test/big", key: "sk_big_xx", tracker: "big" });
+const bigSch = { tracker: "big", pollers: [{ name: "big", kind: "feed", urls: ["https://feeds.test/big"], every_min: 10, min_gap_min: 0 }] };
+const makeBigRss = (count, extra = []) => {
+  const items = [...extra, ...Array.from({ length: count }, (_, i) => [`https://big.test/item-${count - i}`, `Big Release ${count - i}`, "Blog"])];
+  return rss(items);
+};
+const tBig = ET("2026-12-10T16:00:00");
+web.feed["https://feeds.test/big"] = makeBigRss(1000);
+assert.equal(await S.runPoller(env, M_BIG, bigSch, bigSch.pollers[0], tBig), "none");
+puts = 0; const rBig0 = rings().length;
+assert.equal(await S.runPoller(env, M_BIG, bigSch, bigSch.pollers[0], tBig + 600_000), "none");
+assert.equal(rings().length, rBig0); assert.equal(puts, 0);
+web.feed["https://feeds.test/big"] = makeBigRss(1000, [["https://big.test/item-1001", "Big Release 1001", "Blog"]]);
+assert.equal(await S.runPoller(env, M_BIG, bigSch, bigSch.pollers[0], tBig + 1_200_000), "rang big");
+assert.equal(rings().at(-1).count, 1);
+ok("large newest-first RSS feed (1,000 items): seeds silently, identical poll emits 0 doorbells / 0 KV puts, 1 prepended item rings count=1");
+
+// --- v0.7.2 K-25b: Atom feed prefers rel="alternate" over rel="self"/"replies"
+const atomXml = `<feed xmlns="http://www.w3.org/2005/Atom"><entry><title>Atom Release</title><link rel="self" href="https://atom.test/self"/><link rel="replies" href="https://atom.test/replies"/><link rel="alternate" type="text/html" href="https://atom.test/post-1"/></entry></feed>`;
+const aItems = S.feedItems(atomXml);
+assert.equal(aItems.length, 1);
+assert.equal(aItems[0].id, "https://atom.test/post-1");
+ok("feedItems(): Atom entry prefers rel='alternate' over earlier rel='self'/'replies' links");
+
 console.log(`all ${n} schedule tests passed`);

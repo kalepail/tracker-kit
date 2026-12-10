@@ -17,8 +17,18 @@ def save(): json.dump(s, open(st, "w"))
 if a[:1] == ["whoami"]: print("You are logged in with an API Token.\n| Acct | 0123456789abcdef0123456789abcdef |")
 elif a[:3] == ["kv", "namespace", "list"]: print(json.dumps(s["kv"]))
 elif a[:3] == ["kv", "namespace", "create"]: s["kv"].append({"id": "f" * 32, "title": a[3]})
+elif a[:3] == ["kv", "namespace", "delete"]: s["kv"] = []
 elif a[:2] == ["secret", "put"]: s["secrets"][a[2]] = len(sys.stdin.read())
-elif a[:1] == ["deploy"]: print("Uploaded tail-slap\n  https://tail-slap.someone.workers.dev\n")
+elif a[:1] == ["deploy"]:
+    wname = "tail-slap"
+    wcfg = os.path.join(os.getcwd(), "wrangler.jsonc")
+    if os.path.exists(wcfg):
+        try: wname = json.load(open(wcfg)).get("name") or wname
+        except Exception: pass
+    print(f"Uploaded {wname}\n  https://{wname}.someone.workers.dev\n")
+elif a[:1] == ["delete"]:
+    if os.environ.get("FAKE_DELETE_FAIL"): sys.stderr.write("delete failed: 500\n"); save(); sys.exit(1)
+    print("Successfully deleted")
 save()
 '''
 
@@ -495,5 +505,383 @@ def run(check, Env, TK):
               and "my push routine, my Tail Slap route" in br_mw2["description"]
               and "shared kit and relay." in br_mw2["description"],
               f"rss_desc={br_bigrss['description']} | mw_desc={br_mw2['description']}")
+
+        # --- v0.7.2 regression suite (K-01..K-30) ---
+        if KIT not in sys.path: sys.path.insert(0, KIT)
+        import datetime as _dt
+        import tracker as tk
+
+        # 16. K-01: Large newest-first RSS feed (>1,000 items) idempotency, prepend, and transient empty feed preservation
+        large_state = {"items": [(i, f"Release #{i}", f"https://large.test/r/{i}") for i in range(1200, 0, -1)], "empty": False}
+        class _LargeRssHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/feed.xml":
+                    body = '<?xml version="1.0"?><rss version="2.0"><channel><title>Large</title>'
+                    if not large_state["empty"]:
+                        body += "".join(f"<item><title>{t}</title><link>{u}</link></item>" for _, t, u in large_state["items"])
+                    body += "</channel></rss>"
+                    self.send_response(200); self.send_header("Content-Type", "application/rss+xml"); self.end_headers()
+                    self.wfile.write(body.encode())
+                else:
+                    self.send_response(404); self.end_headers()
+            def log_message(self, *a): pass
+        lsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _LargeRssHandler)
+        threading.Thread(target=lsrv.serve_forever, daemon=True).start()
+        try:
+            R("new", "largefeed", "--title", "Large Feed", "--affects", "Track huge changelog", "--mode", "event")
+            R("ext", "largefeed", "add", "sources", json.dumps({"name": "cl", "type": "rss", "url": f"http://127.0.0.1:{lsrv.server_port}/feed.xml"}))
+            c_r1, d_r1, *_ = R("source", "run", "largefeed", "--name", "cl", "--force")
+            c_r2, d_r2, *_ = R("source", "run", "largefeed", "--name", "cl", "--force")
+            large_state["items"].insert(0, (1201, "Release #1201", "https://large.test/r/1201"))
+            c_r3, d_r3, *_ = R("source", "run", "largefeed", "--name", "cl", "--force")
+            large_state["empty"] = True
+            c_r4a, d_r4a, *_ = R("source", "run", "largefeed", "--name", "cl", "--force")
+            large_state["empty"] = False
+            c_r4b, d_r4b, *_ = R("source", "run", "largefeed", "--name", "cl", "--force")
+            check("v0.7.2 K-01 large newest-first RSS (1,200 items): baselines silently, 0 on identical poll, 1 on prepend, empty feed preserves seen",
+                  c_r1 == 0 and d_r1["new_events"] == [] and d_r1["baselined"].get("cl") == 1200
+                  and c_r2 == 0 and d_r2["new_events"] == []
+                  and c_r3 == 0 and len(d_r3["new_events"]) == 1 and "1201" in d_r3["new_events"][0]["content"]
+                  and c_r4a == 0 and d_r4a["new_events"] == []
+                  and c_r4b == 0 and d_r4b["new_events"] == [],
+                  f"r1={d_r1.get('baselined')} r2={len(d_r2.get('new_events', []))} r3={d_r3.get('new_events')} r4b={len(d_r4b.get('new_events', []))}")
+        finally:
+            lsrv.shutdown()
+
+        # 17. K-02, K-03, K-04, K-05: Watch alert prose/numbered/• lint, headerless repeats & mode:both re-alert, what would flip it, OFFICIAL_X_RE handle matching
+        d_prose = os.path.join(e.dir, "prose.md")
+        open(d_prose, "w").write("X Watch · alert\ntldr: Change rumored.\n\nWrangler is being shut down next month.\n\nwhy it matters to you: affects deploys.\n")
+        p_c, p_d, *_ = R("lint", "xw", d_prose, "--kind", "alert")
+        pr_c, *_ = R("report", "xw", d_prose, "--kind", "alert", "--strict")
+        d_num = os.path.join(e.dir, "num.md")
+        open(d_num, "w").write("X Watch · alert\ntldr: Change rumored.\n\n1. Wrangler is being shut down next month.\n\nwhy it matters to you: affects deploys.\n")
+        n_c, n_d, *_ = R("lint", "xw", d_num, "--kind", "alert")
+        d_num2 = os.path.join(e.dir, "num2.md")
+        open(d_num2, "w").write("X Watch · alert\ntldr: Change rumored.\n\n1) Wrangler is being shut down next month.\n\nwhy it matters to you: affects deploys.\n")
+        n2_c, n2_d, *_ = R("lint", "xw", d_num2, "--kind", "alert")
+        d_bul = os.path.join(e.dir, "bul.md")
+        open(d_bul, "w").write("X Watch · alert\ntldr: Change rumored.\n\n• Wrangler is being shut down next month.\n\nwhy it matters to you: affects deploys.\n")
+        b_c, b_d, *_ = R("lint", "xw", d_bul, "--kind", "alert")
+        check("v0.7.2 K-02 Watch alert lint & report --strict reject unsourced prose, numbered (1. / 1)), and • bullets",
+              p_c == 3 and pr_c == 3 and any("no sourced fact" in x for x in p_d["problems"])
+              and n_c == 3 and any("without a link" in x for x in n_d["problems"])
+              and n2_c == 3 and any("without a link" in x for x in n2_d["problems"])
+              and b_c == 3 and any("without a link" in x for x in b_d["problems"]),
+              f"prose={p_d} num={n_d} num2={n2_d} bul={b_d}")
+
+        # Numbered sourced alert passes lint AND triggers repeats; headerless alert triggers repeats; headerless mode:both digest triggers re-alert
+        R("opened", "rssw", "https://example.org/rel-v1", "https://example.org/rel-v2")
+        d_numok = os.path.join(e.dir, "numok.md")
+        open(d_numok, "w").write("RSS Feed · alert\ntldr: v1 shipped.\n\n1. Release v1 is live ([notes, Dec 9](https://example.org/rel-v1))\n\nwhy it matters to you: impacts upgrades.\n")
+        no1_c, no1_d, *_ = R("lint", "rssw", d_numok, "--kind", "alert")
+        nr1_c, *_ = R("report", "rssw", d_numok, "--kind", "alert", "--strict")
+        no2_c, no2_d, *_ = R("lint", "rssw", d_numok, "--kind", "alert")
+        d_dig_realert = os.path.join(e.dir, "dig_realert.md")
+        open(d_dig_realert, "w").write("RSS Feed · digest Dec 9\ntldr: Daily recap.\n\n- Release v1 is live ([notes, Dec 9](https://example.org/rel-v1))\n\nwhy it matters to you: impacts upgrades.\n")
+        dr_c, dr_d, *_ = R("lint", "rssw", d_dig_realert, "--kind", "digest")
+        check("v0.7.2 K-03 numbered & headerless alerts trigger repeats; headerless mode:both digest triggers re-alert",
+              no1_c == 0 and nr1_c == 0 and no2_c == 0 and len(no2_d.get("repeats") or []) == 1
+              and dr_c == 3 and any("re-alert" in x for x in dr_d["problems"]),
+              f"no1={no1_d} no2={no2_d} dr={dr_d}")
+
+        # K-04: what would flip it bullets on labeled-signal Watch pass lint and do not trigger repeats
+        R("new", "sigw", "--title", "Crypto Signal", "--affects", "Track BTC", "--mode", "event")
+        R("ext", "sigw", "set", 'report={"signal":{"kind":"lean","labels":["bullish","bearish","neutral"],"require_sources":true,"confidence":true,"disclaimer":"opinion, not advice"}}')
+        R("opened", "sigw", "https://example.org/flows")
+        d_sig = os.path.join(e.dir, "sig.md")
+        open(d_sig, "w").write(
+            "Crypto Signal · alert\n"
+            "tldr: ETF inflows turned positive.\n\n"
+            "what changed\n"
+            "- Spot BTC ETF net inflows hit $420m ([farside, Dec 9](https://example.org/flows))\n\n"
+            "lean (opinion, not advice): bullish, medium (~60%), per [farside](https://example.org/flows)\n\n"
+            "what would flip it\n"
+            "- Two straight days of net outflows above $200m\n"
+            "- Spot price closing back below $90k\n"
+        )
+        sg1_c, sg1_d, *_ = R("lint", "sigw", d_sig, "--kind", "alert")
+        R("report", "sigw", d_sig, "--kind", "alert", "--strict")
+        sg2_c, sg2_d, *_ = R("lint", "sigw", d_sig, "--kind", "alert")
+        check("v0.7.2 K-04 what would flip it bullets pass lint cleanly on labeled-signal Watch and are excluded from repeats",
+              sg1_c == 0 and sg1_d["ok"] is True
+              and all("outflows" not in r_.get("line", "") for r_ in (sg2_d.get("repeats") or [])),
+              f"sg1={sg1_d} sg2={sg2_d}")
+
+        # K-05: OFFICIAL_X_RE rejects non-official / mismatched handle, accepts matching handle and /i/status/
+        def _x_draft(line):
+            fp = os.path.join(e.dir, "xattr.md")
+            open(fp, "w").write(f"X Watch · alert\ntldr: Update.\n\nwhat changed\n- {line}\n\nwhy it matters to you: matters.\n")
+            return R("lint", "xw", fp, "--kind", "alert")
+        xa1_c, xa1_d, *_ = _x_draft("Unverified, non-official chatter (https://x.com/someguy/status/1)")
+        xa2_c, xa2_d, *_ = _x_draft("Policy shift per @agency (https://x.com/random/status/1)")
+        xa3_c, xa3_d, *_ = _x_draft("Policy shift per @agency (https://x.com/agency/status/1)")
+        xa4_c, xa4_d, *_ = _x_draft("Policy shift per @agency (https://x.com/i/status/2)")
+        check("v0.7.2 K-05 OFFICIAL_X_RE rejects non-official & mismatched handle, accepts matching handle and /i/status/",
+              xa1_c == 3 and xa2_c == 3 and xa3_c == 0 and xa4_c == 0,
+              f"non={xa1_d} mismatch={xa2_d} ok={xa3_d} istatus={xa4_d}")
+
+        # 18. K-12, K-13, K-14, K-15, K-16: winddown, orphans, and set safety
+        e_safe = Env()
+        try:
+            T_s = os.path.join(e_safe.dir, "trackers")
+            Rs = lambda *a, extra=None: e_safe.run(*a, extra=extra)
+            # Empty TRACKERS_DIR -> orphans clean=True, checks_complete=True, monitors_checked=False; --cancel still fails
+            oe_c, oe_d, *_ = Rs("orphans", extra=no_cli)
+            oec_c, _, oec_o, _ = Rs("orphans", "--cancel", "monitor_nope", "--yes", extra=no_cli)
+            # K-12a: missing push.relay_url on story with push/relay_sched -> winddown exits 1, verified_zero False, retains push/relay_sched
+            Rs("new", "norelay", "--title", "No Relay", "--affects", "test", "--mode", "event", extra=no_cli)
+            Rs("set", "norelay", 'push={"relay_url":"https://old.test/"}', 'relay_sched={"applied_at":"2026-12-09T10:00:00"}', extra=no_cli)
+            w_nr_c, w_nr_d, *_ = Rs("winddown", "--slug", "norelay", "--yes", extra=no_cli)
+            cfg_nr = json.load(open(os.path.join(T_s, "norelay", "tracker.json")))
+            # K-12b: single-route relay.forget failure (no admin key, no secret) -> exit 1, verified_zero False, left non-empty
+            os.makedirs(T_s, exist_ok=True)
+            json.dump({"install_id": "inst_s", "push": {"relay_url": "https://relay.test/"}}, open(os.path.join(T_s, "_setup.json"), "w"))
+            Rs("new", "sroute", "--title", "Single Route", "--affects", "test", "--mode", "event", "--monitor")
+            Rs("set", "sroute", 'monitor.id="monitor_sr1"', 'push={"relay_url":"https://relay.test/"}')
+            w_sr_c, w_sr_d, *_ = Rs("winddown", "--slug", "sroute", "--yes",
+                                    extra={"RELAY_ADMIN_KEY_FILE": os.path.join(e_safe.dir, "absent.key"), "PARALLEL_WEBHOOK_SECRET": ""})
+            # K-13: missing PARALLEL_CLI on monitored story -> exit 1, valid JSON, verified_zero False, no traceback
+            Rs("new", "miscli", "--title", "Miss CLI", "--affects", "test", "--mode", "event", "--monitor")
+            Rs("set", "miscli", 'monitor.id="monitor_mc1"')
+            w_mc_c, w_mc_d, w_mc_out, w_mc_err = Rs("winddown", "--slug", "miscli", "--yes", extra={"PARALLEL_CLI": "/nonexistent/parallel-cli"})
+            # K-15: set monitor.id=null refused while FAKE_CLI says active, allowed when cancelled
+            Rs("new", "actmon", "--title", "Act Mon", "--affects", "test", "--mode", "event", "--monitor")
+            Rs("set", "actmon", 'monitor.id="monitor_act1"')
+            sa_fail_c, _, sa_fail_o, _ = Rs("set", "actmon", "monitor.id=null", "monitor=null", extra={"FAKE_MON_STATUS": "active"})
+            sa_ok_c, *_ = Rs("set", "actmon", "monitor.id=null", "monitor=null", extra={"FAKE_MON_STATUS": "cancelled"})
+            # K-14: monitor upgrade stranding story_<slug> route/schedule -> orphans flags stray_routes & stray_schedules
+            ak_f = os.path.join(e_safe.dir, "admin.key"); open(ak_f, "w").write("k" * 32); os.chmod(ak_f, 0o600)
+            class _StrayRelay(http.server.BaseHTTPRequestHandler):
+                def do_POST(self):
+                    _ = json.loads(self.rfile.read(int(self.headers["content-length"])))
+                    body = {"routes": [{"monitor_id": "monitor_upg1", "tracker": "upgst", "agent": "U"},
+                                       {"monitor_id": "story_upgst", "tracker": "upgst", "agent": "U"}],
+                            "schedules": {"monitor_upg1": {"tracker": "upgst"}, "story_upgst": {"tracker": "upgst"}, "story_sched_only": {"tracker": "gone"}}}
+                    raw = json.dumps(body).encode()
+                    self.send_response(200); self.send_header("Content-Type", "application/json"); self.end_headers(); self.wfile.write(raw)
+                def log_message(self, *a): pass
+            ssrv = http.server.HTTPServer(("127.0.0.1", 0), _StrayRelay)
+            threading.Thread(target=ssrv.serve_forever, daemon=True).start()
+            try:
+                json.dump({"install_id": "inst_s", "push": {"relay_url": f"http://127.0.0.1:{ssrv.server_port}/"}}, open(os.path.join(T_s, "_setup.json"), "w"))
+                Rs("new", "upgst", "--title", "Upgraded", "--affects", "test", "--mode", "event", "--monitor")
+                Rs("set", "upgst", 'monitor.id="monitor_upg1"')
+                ou_c, ou_d, *_ = Rs("orphans", extra={"RELAY_ADMIN_KEY_FILE": ak_f, "FAKE_MONITORS": json.dumps([{"monitor_id": "monitor_upg1", "status": "active", "metadata": {"tracker": "upgst", "install_id": "inst_s"}}])})
+            finally:
+                ssrv.shutdown()
+            check("v0.7.2 K-12..K-16 winddown, orphans, and set safety invariants",
+                  oe_c == 0 and oe_d["clean"] is True and oe_d["checks_complete"] is True and oe_d["monitors_checked"] is False and oec_c != 0
+                  and w_nr_c == 1 and w_nr_d["verified_zero"] is False and bool(cfg_nr.get("push")) and bool(cfg_nr.get("relay_sched"))
+                  and w_sr_c == 1 and w_sr_d["verified_zero"] is False and bool(w_sr_d.get("left"))
+                  and w_mc_c == 1 and isinstance(w_mc_d, dict) and w_mc_d["verified_zero"] is False and "Traceback" not in (w_mc_out + w_mc_err)
+                  and sa_fail_c != 0 and "active" in sa_fail_o and sa_ok_c == 0
+                  and ou_c == 0 and ou_d["clean"] is False
+                  and any(x["monitor_id"] == "story_upgst" for x in ou_d["stray_routes"])
+                  and any(x["monitor_id"] == "story_sched_only" for x in (ou_d.get("stray_schedules") or [])),
+                  f"oe={oe_d.get('checks_complete')} nr={w_nr_d} sr={w_sr_d} mc={w_mc_d} sa=({sa_fail_c},{sa_ok_c}) ou=({ou_d.get('stray_routes')},{ou_d.get('stray_schedules')})")
+        finally:
+            e_safe.close()
+
+        # 19. K-17, K-18, K-19, K-20: Timezone, active hours, sweep_crons close_h, weekend health, and "on scheduled sweeps"
+        e_tz = Env()
+        try:
+            Rtz = lambda *a, extra=None: e_tz.run(*a, extra={**no_cli, **(extra or {})})
+            bad_tz_c, _, bad_tz_o, _ = Rtz("setup", "--tz", "Mars/Olympus")
+            ok_tz_c, *_ = Rtz("setup", "--tz", "Asia/Tokyo")
+            Rtz("new", "jpw", "--title", "Tokyo Watch", "--affects", "test", "--mode", "event", "--host", "child")
+            Rtz("ext", "jpw", "add", "sources", json.dumps({"name": "r", "type": "rss", "url": "https://example.org/jp.xml"}))
+            _, br_jp, *_ = Rtz("brief", "jpw")
+            # Weekly Friday 08:00 Tokyo digest: Thursday 23:00 UTC == Friday 08:00+09:00
+            prev_root = tk.ROOT
+            tk.ROOT = os.path.join(e_tz.dir, "trackers")
+            try:
+                c_wk = {"mode": "scheduled", "schedule": {"every_days": 7, "weekday": 4, "hour": 8, "minute": 0}}
+                due_utc = tk.is_due(c_wk, {}, _dt.datetime(2026, 12, 10, 23, 0, tzinfo=_dt.timezone.utc))
+                due_jst = tk.is_due(c_wk, {}, _dt.datetime(2026, 12, 11, 8, 0, tzinfo=_dt.timezone(_dt.timedelta(hours=9))))
+                # Held mode:scheduled 08:30 daily digest with 09:00-17:00 hold window -> opening wake 0 9 * * *
+                Rtz("new", "heldd", "--title", "Held Digest", "--affects", "test", "--mode", "scheduled", "--every-days", "1", "--hour", "8", "--minute", "30")
+                Rtz("hours", "heldd", "set", "--window", "09:00-17:00", "--tz", "America/New_York", "--quiet", "hold")
+                _, br_held, *_ = Rtz("brief", "heldd")
+                # Minute-aware hours set + mode:scheduled omits sweep warning
+                Rtz("new", "minh", "--title", "Min Check", "--affects", "test", "--mode", "scheduled", "--every-days", "1", "--hour", "8", "--minute", "30")
+                _, h_in, *_ = Rtz("hours", "minh", "set", "--window", "08:15-17:45", "--tz", "America/New_York", "--quiet", "hold")
+                Rtz("set", "minh", "schedule.hour=22", "schedule.minute=30")
+                _, h_out, *_ = Rtz("hours", "minh", "set", "--window", "07:00-22:15", "--tz", "America/New_York", "--quiet", "hold")
+                # Monitor night_frequency with 07:15-22:45 -> close run is 15 23, not 15 22
+                c_nf = {"mode": "event", "monitor": {"id": "monitor_nf1", "frequency": "1h"},
+                        "active_hours": {"start": "07:15", "end": "22:45", "tz": "America/New_York", "quiet": "hold", "night_frequency": "12h"}}
+                nf_crons = tk.sweep_crons(c_nf)
+                # Weekday-only mon-fri hold story: Fri 21:00 -> ok Sat 23:30 & Mon 06:59; Wed 21:00 -> overdue Sat
+                tz_ny = tk.zone("America/New_York")
+                c_wd = {"status": "active", "mode": "event", "monitor": None,
+                        "active_hours": {"start": "07:00", "end": "22:00", "days": "mon-fri", "tz": "America/New_York", "quiet": "hold"}}
+                fri_run = _dt.datetime(2026, 12, 11, 21, 0, tzinfo=tz_ny).isoformat()
+                wed_run = _dt.datetime(2026, 12, 9, 21, 0, tzinfo=tz_ny).isoformat()
+                h_sat = tk.story_health("wd", c_wd, {"last_run": {"at": fri_run, "result": "quiet"}}, _dt.datetime(2026, 12, 12, 23, 30, tzinfo=tz_ny))
+                h_mon = tk.story_health("wd", c_wd, {"last_run": {"at": fri_run, "result": "quiet"}}, _dt.datetime(2026, 12, 14, 6, 59, tzinfo=tz_ny))
+                h_wed_sat = tk.story_health("wd", c_wd, {"last_run": {"at": wed_run, "result": "quiet"}}, _dt.datetime(2026, 12, 12, 12, 0, tzinfo=tz_ny))
+            finally:
+                tk.ROOT = prev_root
+            check("v0.7.2 K-17..K-20 timezone setup/is_due, held scheduled wake, minute-aware hours, night close_h, weekend health, and sweep phrasing",
+                  bad_tz_c != 0 and "unknown time zone" in bad_tz_o and ok_tz_c == 0
+                  and br_jp["schedule"]["zone"] == "Asia/Tokyo"
+                  and "on scheduled sweeps" in br_jp["description"] and "on scheduled sweeps" in br_jp["brief"]
+                  and "as news lands" in br_rssp["description"] and "as news lands" in br_mw2["description"]
+                  and due_utc is True and due_jst is True
+                  and br_held["schedule"]["digest_cron"] == "0 9 * * *"
+                  and not (h_in.get("warnings") or [])
+                  and any("outside the window" in w_ for w_ in (h_out.get("warnings") or [])) and not any("sweep" in w_.lower() for w_ in (h_out.get("warnings") or []))
+                  and "15 7,23 * * *" == nf_crons["push_on"] and "15 22" not in nf_crons["push_on"]
+                  and h_sat["state"] == "ok" and h_mon["state"] == "ok" and h_wed_sat["state"] == "overdue",
+                  f"jp_zone={br_jp['schedule'].get('zone')} held={br_held['schedule']} h_in={h_in.get('warnings')} h_out={h_out.get('warnings')} nf={nf_crons} wd=({h_sat},{h_mon},{h_wed_sat})")
+        finally:
+            e_tz.close()
+
+        # 20. K-21, K-23, K-24, K-25, K-26: brief capabilities, profiles, host-scoped canon_url, RSS/Atom/ISO-8859/RDF/partial_errors, xfilter, redaction
+        # Non-X monitor-free Watch omits "what's on X"; X Watch & monitor Watch retain it; sole RSS with push:{} offers push_on; monitor+plain RSS forces push_off
+        R("new", "rsspu", "--title", "RSS Push Empty", "--affects", "test", "--mode", "event", "--host", "child")
+        R("ext", "rsspu", "add", "sources", json.dumps({"name": "f", "type": "rss", "url": "https://example.org/f.xml", "push": {}}))
+        _, br_rsspu, *_ = R("brief", "rsspu")
+        R("new", "monrss", "--title", "Mon Plain RSS", "--affects", "test", "--mode", "event", "--host", "child", "--monitor")
+        R("ext", "monrss", "add", "sources", json.dumps({"name": "f", "type": "rss", "url": "https://example.org/f.xml"}))
+        _, br_monrss, *_ = R("brief", "monrss")
+        # K-23: adopt/set reading-list monitor refused; custom --monitor keeps custom name + enroll-brief without monitor-free wording
+        ad_rl_c, _, ad_rl_o, _ = R("adopt", "badrl", "--profile", "reading-list", "--monitor", "monitor_1", "--agent-id", "a", "--agent-name", "B", "--title", "B", "--affects", "t")
+        R("new", "rl1", "--title", "RL One", "--affects", "test", "--mode", "scheduled", "--profile", "reading-list")
+        set_rl_c, _, set_rl_o, _ = R("set", "rl1", 'monitor.id="monitor_1"')
+        R("new", "custm", "--title", "Custom Mon", "--affects", "test", "--mode", "event", "--profile", "custom", "--monitor", "--host", "child")
+        _, br_custm, *_ = R("brief", "custm")
+        check("v0.7.2 K-21 & K-23 brief X/push_on/push_off accuracy, reading-list monitor blocks, and custom --monitor enroll-brief wording",
+              "what's on X" not in br_bigrss["description"] and "what's on X" in br_xw2["description"] and "what's on X" in br_mw2["description"]
+              and "with Tail Slap on (one backstop sweep)" in br_rsspu["brief"]
+              and "with Tail Slap on (one backstop sweep)" not in br_monrss["brief"] and "sources without `push` only run on a sweep" in br_monrss["brief"]
+              and ad_rl_c != 0 and set_rl_c != 0
+              and br_custm["name"] == "Custom Mon" and "monitor-free" not in br_custm["brief"] and "No Parallel monitor is created" not in br_custm["brief"],
+              f"big={br_bigrss['description']} rsspu={br_rsspu['brief']} monrss={br_monrss['brief']} custm={br_custm}")
+
+        # K-24: host-scoped tracking param stripping
+        check("v0.7.2 K-24 norm_link preserves ?s= on generic sites while stripping ?s= and ?t= on x.com",
+              tk.norm_link("https://example.org/?s=nvda") != tk.norm_link("https://example.org/?s=crypto")
+              and tk.norm_link("https://x.com/u/status/1?s=20&t=abc") == "https://x.com/u/status/1",
+              f"gen1={tk.norm_link('https://example.org/?s=nvda')} x={tk.norm_link('https://x.com/u/status/1?s=20&t=abc')}")
+
+        # K-25 & K-26: ISO-8859-1 RSS, Atom rel="alternate", RSS 1.0/RDF, title-only match, partial_errors, xfilter pretty/error, secret scrubbing
+        iso_xml = ('<?xml version="1.0" encoding="ISO-8859-1"?><rss version="2.0"><channel>'
+                   '<item><title>Caf\xe9 M\xfcnchen Release</title><link>https://iso.test/1</link><description>body mentions secretword</description></item>'
+                   '<item><title>Unrelated Post</title><link>https://iso.test/2</link><description>body mentions Caf\xe9</description></item>'
+                   '</channel></rss>').encode("latin-1")
+        atom_xml = (b'<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom">'
+                    b'<entry><title>Atom Entry</title>'
+                    b'<link rel="self" href="https://atom.test/self"/>'
+                    b'<link rel="replies" href="https://atom.test/replies"/>'
+                    b'<link rel="alternate" type="text/html" href="https://atom.test/post"/></entry></feed>')
+        rdf_xml = (b'<?xml version="1.0" encoding="utf-8"?><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/">'
+                   b'<item><title>RDF Item</title><link>https://rdf.test/1</link></item></rdf:RDF>')
+        class _FeedVarHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/iso":
+                    self.send_response(200); self.send_header("Content-Type", "application/rss+xml; charset=ISO-8859-1"); self.end_headers(); self.wfile.write(iso_xml)
+                elif self.path == "/atom":
+                    self.send_response(200); self.send_header("Content-Type", "application/atom+xml"); self.end_headers(); self.wfile.write(atom_xml)
+                elif self.path == "/rdf":
+                    self.send_response(200); self.send_header("Content-Type", "application/rdf+xml"); self.end_headers(); self.wfile.write(rdf_xml)
+                elif self.path.startswith("/dead"):
+                    self.send_response(500); self.end_headers()
+                else:
+                    self.send_response(404); self.end_headers()
+            def log_message(self, *a): pass
+        vsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _FeedVarHandler)
+        threading.Thread(target=vsrv.serve_forever, daemon=True).start()
+        try:
+            base_u = f"http://127.0.0.1:{vsrv.server_port}"
+            R("new", "feedvar", "--title", "Feed Vars", "--affects", "test", "--mode", "event")
+            R("ext", "feedvar", "add", "sources", json.dumps({"name": "iso", "type": "rss", "url": f"{base_u}/iso", "match": r"Caf\xe9"}))
+            R("ext", "feedvar", "add", "sources", json.dumps({"name": "atom", "type": "rss", "url": f"{base_u}/atom"}))
+            R("ext", "feedvar", "add", "sources", json.dumps({"name": "rdf", "type": "rss", "url": f"{base_u}/rdf"}))
+            R("ext", "feedvar", "add", "sources", json.dumps({"name": "multi", "type": "rss", "urls": [f"{base_u}/rdf", f"{base_u}/dead?token=supersecret999"]}))
+            R("ext", "feedvar", "add", "sources", json.dumps({"name": "secretfail", "type": "rss", "url": f"http://user:pass123@127.0.0.1:{vsrv.server_port}/dead?api_key=tok_hidden_456"}))
+            _, d_iso, *_ = R("source", "run", "feedvar", "--name", "iso", "--dry-run")
+            _, d_atom, *_ = R("source", "run", "feedvar", "--name", "atom", "--dry-run")
+            _, d_rdf, *_ = R("source", "run", "feedvar", "--name", "rdf", "--dry-run")
+            c_m, d_m, out_m, _ = R("source", "run", "feedvar", "--name", "multi", "--dry-run")
+            c_sf, d_sf, out_sf, _ = R("source", "run", "feedvar", "--name", "secretfail", "--dry-run")
+            # xfilter pretty JSON & error-only JSON
+            xf_pretty = os.path.join(e.dir, "xf_pretty.json"); open(xf_pretty, "w").write('{\n  "data": []\n}\n')
+            xf_err = os.path.join(e.dir, "xf_err.json"); open(xf_err, "w").write('{"errors": [{"message": "Unauthorized"}]}')
+            r_xfp = subprocess.run([sys.executable, XFILTER, xf_pretty, "--state", os.path.join(e.dir, "xfs1.json")], capture_output=True, text=True)
+            r_xfe = subprocess.run([sys.executable, XFILTER, xf_err, "--state", os.path.join(e.dir, "xfs2.json")], capture_output=True, text=True)
+            # scrub redacts Bearer & whsec_
+            scrubbed = tk.scrub("auth Bearer abc.def.ghi and whsec_secretvalue123456")
+            check("v0.7.2 K-25 & K-26 ISO-8859-1, Atom rel=alternate, RSS 1.0/RDF, title-only match, partial_errors, xfilter, and secret scrubbing",
+                  d_iso["sources"][0]["count"] == 1 and "Café München" in d_iso["sources"][0]["sample"][0]["title"]
+                  and d_atom["sources"][0]["count"] == 1 and d_atom["sources"][0]["sample"][0]["url"] == "https://atom.test/post"
+                  and d_rdf["sources"][0]["count"] == 1 and d_rdf["sources"][0]["sample"][0]["url"] == "https://rdf.test/1"
+                  and c_m == 0 and d_m["errors"] == [] and len(d_m.get("partial_errors") or []) == 1
+                  and "supersecret999" not in out_m
+                  and c_sf == 1 and "pass123" not in out_sf and "tok_hidden_456" not in out_sf
+                  and r_xfp.returncode == 0 and r_xfe.returncode == 4
+                  and "abc.def.ghi" not in scrubbed and "whsec_secretvalue123456" not in scrubbed,
+                  f"iso={d_iso} atom={d_atom} rdf={d_rdf} multi={d_m} sf={out_sf} xf=({r_xfp.returncode},{r_xfe.returncode}) sc={scrubbed}")
+        finally:
+            vsrv.shutdown()
+
+        # 21. K-07, K-08, K-09: relay.py teardown gating + setup cleanup, skip->deploy custom --name, and origin pinning
+        rd2 = tempfile.mkdtemp(prefix="v072-relay-cli-")
+        try:
+            fw2 = os.path.join(rd2, "fake-wrangler"); open(fw2, "w").write(FAKE_WRANGLER); os.chmod(fw2, 0o755)
+            st2 = os.path.join(rd2, "wr-state.json"); dep2 = os.path.join(rd2, "relay-deploy"); td2 = os.path.join(rd2, "trackers")
+            base2 = {k: v for k, v in os.environ.items() if k not in ("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID", "PARALLEL_API_KEY", "PARALLEL_WEBHOOK_SECRET", "ROUTINE_WEBHOOK_URL", "ROUTINE_SENDER_KEY", "RELAY_ADMIN_KEY_FILE", "RELAY_NAME")}
+            renv2 = {**base2, "RELAY_WRANGLER": f"{sys.executable} {fw2}", "FAKE_WR_STATE": st2, "RELAY_DEPLOY_DIR": dep2, "TRACKERS_DIR": td2, "PYTHONDONTWRITEBYTECODE": "1"}
+            def rr2(*args, extra=None):
+                r = subprocess.run([sys.executable, RELAY, *args], capture_output=True, text=True, env={**renv2, **(extra or {})}, timeout=60)
+                try: data = json.loads(r.stdout)
+                except json.JSONDecodeError: data = None
+                return r.returncode, data, r.stdout + r.stderr
+            # K-08: setup --step relay --status skip -> deploy --name custom-relay --poller-only
+            subprocess.run([sys.executable, TK, "setup", "--step", "relay", "--status", "skip", "--note", "skipped"], capture_output=True, text=True, env={**renv2, **no_cli}, check=True)
+            dc_c, dc_j, dc_o = rr2("deploy", "--name", "custom-relay", "--poller-only", "--skip-install")
+            s_after_dep = json.load(open(os.path.join(td2, "_setup.json")))
+            rr2("admin-key")
+            kf2 = os.path.join(td2, "_relay", "admin.key")
+            # K-09: evil --relay origin fails before reading admin.key or hitting server
+            evil_hits = []
+            class _EvilH(http.server.BaseHTTPRequestHandler):
+                def do_POST(self): evil_hits.append(self.path); self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+                def do_GET(self): evil_hits.append(self.path); self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+                def log_message(self, *a): pass
+            esrv = http.server.HTTPServer(("127.0.0.1", 0), _EvilH)
+            threading.Thread(target=esrv.serve_forever, daemon=True).start()
+            try:
+                evil_url = f"http://127.0.0.1:{esrv.server_port}/"
+                ev1_c, _, ev1_o = rr2("route", "ls", "--relay", evil_url)
+                ev2_c, _, ev2_o = rr2("route", "add", "story_x", "--relay", evil_url, "--routine-id", "R1", "--routine-url", "https://r.test/h", "--tracker", "x", extra={"ROUTINE_WEBHOOK_SECRET_R1": "sk_never_sent"})
+                ev3_c, _, ev3_o = rr2("sched", "get", "story_x", "--relay", evil_url)
+                ev4_c, _, ev4_o = rr2("items", "story_x", "--source", "xp", "--relay", evil_url)
+            finally:
+                esrv.shutdown()
+            # K-07a: failed Worker delete preserves KV, admin.key, and push.relay_url
+            tf_c, tf_j, tf_o = rr2("teardown", "--yes", extra={"FAKE_DELETE_FAIL": "1"})
+            wr_after_fail = json.load(open(st2))
+            s_after_fail = json.load(open(os.path.join(td2, "_setup.json")))
+            kf_after_fail = os.path.exists(kf2)
+            # K-07b: successful teardown clears relay_url/mode/version/worker while keeping account_id, and orphans returns checks_complete: True
+            ts_c, ts_j, ts_o = rr2("teardown", "--yes")
+            s_after_ok = json.load(open(os.path.join(td2, "_setup.json")))
+            o_after = subprocess.run([sys.executable, TK, "orphans"], capture_output=True, text=True, env={**renv2, **no_cli})
+            o_after_j = json.loads(o_after.stdout)
+            check("v0.7.2 K-07..K-09 relay.py skip->deploy custom name, origin pinning, and teardown gating/setup cleanup",
+                  dc_c == 0 and s_after_dep["push"]["worker"] == "custom-relay" and s_after_dep["push"]["ok"] is True
+                  and s_after_dep["push"]["status"] == "ok" and "skipped" not in str(s_after_dep["push"].get("note", ""))
+                  and all(c_ != 0 for c_ in (ev1_c, ev2_c, ev3_c, ev4_c)) and evil_hits == []
+                  and tf_c == 1 and tf_j["verified_zero"] is False and len(wr_after_fail["kv"]) == 1
+                  and kf_after_fail and bool(s_after_fail["push"].get("relay_url"))
+                  and ts_c == 0 and ts_j["verified_zero"] is True and not os.path.exists(kf2)
+                  and "relay_url" not in s_after_ok["push"] and "mode" not in s_after_ok["push"]
+                  and "version" not in s_after_ok["push"] and "worker" not in s_after_ok["push"]
+                  and bool(s_after_ok["push"].get("account_id"))
+                  and o_after.returncode == 0 and o_after_j["checks_complete"] is True,
+                  f"dep={s_after_dep.get('push')} evil=({ev1_c},{ev2_c},{ev3_c},{ev4_c},hits={evil_hits}) fail=({tf_j},kv={wr_after_fail['kv']}) ok=({ts_j},setup={s_after_ok.get('push')},orph={o_after_j})")
+        finally:
+            shutil.rmtree(rd2, ignore_errors=True)
     finally:
         e.close()

@@ -1,4 +1,4 @@
-Brief from Glimcastor: "{{title}}" (slug {{slug}}) is enrolled in the tracker-kit fleet as a monitor-free bot (profile: {{profile}}, retirement mode: {{retirement_mode}}). No Parallel monitor is created.
+Brief from Glimcastor: "{{title}}" (slug {{slug}}) is enrolled in the tracker-kit fleet as a {{enroll_monitor_phrase}} (profile: {{profile}}, retirement mode: {{retirement_mode}}). {{enroll_monitor_note}}
 
 Your kit folder: {{trackers_dir}}/{{slug}}/ (tracker.json, state.json, log.md, reports/, scripts/).
 Your bot-owned scripts live in `{{scripts_dir}}/` and survive every kit upgrade.

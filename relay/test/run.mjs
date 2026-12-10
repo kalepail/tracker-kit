@@ -251,6 +251,46 @@ await assert.rejects(mod.staleCheck({ DEDUP }, Date.now()), /missing/); ok("cron
     } finally { globalThis.fetch = realFetch; }
     ok("poller-only scheduled(): RSS poller on story_feed rings source.new with zero Parallel secrets and zero cron errors");
   }
+
+  // --- v0.7.2 K-06: full-to-poller-only downgrade skips leftover monitor triggers & triggerStale while running feed pollers
+  {
+    const dkv = new Map();
+    const DDEDUP = {
+      get: async (k) => dkv.get(k) ?? null, put: async (k, v) => { dkv.set(k, v); }, delete: async (k) => { dkv.delete(k); },
+      list: async ({ prefix = "" } = {}) => ({ keys: [...dkv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
+    };
+    const denv = { RELAY_MODE: "poller-only", RELAY_ADMIN_KEY: ADMIN, PARALLEL_API_KEY: "pk_leftover", DEDUP: DDEDUP };
+    await run(A({ op: "put", monitor_id: "monitor_t1", url: "https://downgrade.test/hook", key: "sk_down_xx", tracker: "down", agent: "Down Watch" }), denv);
+    dkv.set("sched:monitor_t1", JSON.stringify({
+      tracker: "down",
+      trigger: { hours: "10", tz: "America/New_York", minute: 0 },
+      pollers: [{ name: "news", kind: "feed", urls: ["https://downfeed.test/rss"], every_min: 10, min_gap_min: 0 }],
+    }));
+    dkv.set("idx:sched", JSON.stringify(["monitor_t1"]));
+    dkv.set("trig:monitor_t1", JSON.stringify({ last_ok_at: Date.parse("2026-12-10T10:00:00Z"), last_slot: "2026-12-10 05" }));
+    const realFetch = globalThis.fetch;
+    let xml = `<rss><channel><item><title>Seed</title><link>https://downfeed.test/1</link></item></channel></rss>`;
+    const dcalls = [];
+    globalThis.fetch = async (u, init) => {
+      const url = String(u);
+      if (url === "https://downfeed.test/rss") return new Response(xml, { status: 200 });
+      dcalls.push({ url, body: init?.body ? JSON.parse(init.body) : null });
+      return new Response("{}", { status: 200 });
+    };
+    try {
+      const tDue = Date.parse("2026-12-10T15:05:00Z"); // 10:05 ET (trigger hour 10 due + >2h after last_ok_at)
+      await worker.scheduled({ scheduledTime: tDue }, denv, {});
+      assert.equal(dcalls.filter((c) => c.url.includes("/v1/monitors/")).length, 0);
+      assert.equal(dcalls.filter((c) => c.body?.type === "relay.stale").length, 0);
+      xml = `<rss><channel><item><title>Fresh</title><link>https://downfeed.test/2</link></item><item><title>Seed</title><link>https://downfeed.test/1</link></item></channel></rss>`;
+      await worker.scheduled({ scheduledTime: tDue + 15 * 60_000 }, denv, {});
+      assert.equal(dcalls.filter((c) => c.url.includes("/v1/monitors/")).length, 0);
+      assert.equal(dcalls.filter((c) => c.body?.type === "relay.stale").length, 0);
+      assert.equal(dcalls.length, 1);
+      assert.equal(dcalls[0].body.type, "source.new");
+    } finally { globalThis.fetch = realFetch; }
+    ok("poller-only downgrade: leftover monitor triggers and triggerStale are skipped even with PARALLEL_API_KEY, while feed pollers still run");
+  }
 }
 console.log(`all ${n} relay tests passed`);
 await import("./sched.mjs");

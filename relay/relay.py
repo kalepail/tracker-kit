@@ -5,7 +5,8 @@ usage: relay.py <command> [options]
   doctor                     auth mode, proves the credentials can reach the account, workers.dev subdomain, node/npm;
                              JSON, exit 0 only when deployable. Wrong-account tokens fail and list the accounts they see.
   subdomain NAME             register NAME.workers.dev (API token only; one-time per account)
-  deploy [--name N]          copy the relay into the deploy dir, npm install, run tests, ensure KV, write
+  deploy [--name N] [--poller-only | --full] [--skip-install]
+                             copy the relay into the deploy dir, npm install, run tests, ensure KV, write
                              wrangler.jsonc, wrangler deploy; prints {"url": ...}
   secrets [--name N] [--routine-id ID] [--routine-url URL] [--only NAME]
                              put PARALLEL_WEBHOOK_SECRET (required), PARALLEL_API_KEY (when set: v0.5 run triggers and the
@@ -38,7 +39,8 @@ usage: relay.py <command> [options]
                              a pre-kit per-story Worker's cron schedule (API token). pause = PUT schedules [] after saving
                              them to --backup (default $TRACKERS_DIR/_relay/old-workers/NAME.schedules.json); resume puts
                              the backup back. Never deletes the Worker (delete it in the dashboard once the story is cut over).
-  health URL [--wait N]      GET URL/health (polling up to N s); exit 0 only when ok
+  health [URL] [--wait N] [--public] [--rescan]
+                             authenticated admin health (default) or minimal public GET /health; exit 0 only when ok
   probe URL                  signed fake monitor.event.detected for tracker "probe"; exit 0 when forwarded
   forget URL MONITOR_ID      signed relay.forget: stop heartbeat checks for a cancelled monitor
   bundle OUT                 single-file ESM bundle (for the Cloudflare-connector deploy path)
@@ -305,11 +307,14 @@ def record_deploy(name, version, aid=None, url=None, mode=None):
                 except OSError: return None
                 push = s.get("push")
                 if isinstance(push, dict):
-                    if (push.get("worker") or DEFAULT_NAME) != name: return None
+                    if push.get("worker") and push["worker"] != name: return None
+                    push["worker"] = name
                 else:
                     push = {"worker": name}; s["push"] = push
             else:
                 s = {"push": {"worker": name}}; push = s["push"]
+            push["ok"] = True; push["status"] = "ok"
+            if push.get("note") in ("skipped", "torn down"): push.pop("note", None)
             push["version"] = version; push["deployed_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
             if aid: push["account_id"] = aid
             if url and not push.get("relay_url"): push["relay_url"] = url
@@ -318,6 +323,30 @@ def record_deploy(name, version, aid=None, url=None, mode=None):
             with open(tmp, "w") as h: json.dump(s, h, indent=1)
             os.replace(tmp, p_)
             return {"push.version": version, **({"push.mode": mode} if mode else {}), **({"push.account_id": aid} if aid else {}), **({"push.relay_url": push["relay_url"]} if push.get("relay_url") == url and url else {})}
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+def clear_deploy(name):
+    """After verified teardown, clear active push relay fields in _setup.json while preserving account_id."""
+    import fcntl
+    p_ = os.path.join(TRACKERS, "_setup.json")
+    if not os.path.exists(p_): return False
+    with open(os.path.join(TRACKERS, "_global.lock"), "a+") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            try:
+                with open(p_) as h: s = json.load(h)
+            except (OSError, ValueError): return False
+            push = s.get("push")
+            if not isinstance(push, dict): return False
+            if push.get("worker") and push["worker"] != name: return False
+            for k in ("relay_url", "mode", "version", "deployed_at", "worker"):
+                push.pop(k, None)
+            push["ok"] = False; push["status"] = "skip"; push["note"] = "torn down"
+            tmp = p_ + ".tmp"
+            with open(tmp, "w") as h: json.dump(s, h, indent=1)
+            os.replace(tmp, p_)
+            return True
         finally:
             fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
 
@@ -430,11 +459,17 @@ def relay_url(arg):
     if not u: die("no relay url: pass --relay or set push.relay_url in _setup.json")
     return u.rstrip("/")
 
-def admin_call(url, body, timeout=20):
+def check_admin_origin(url):
     pu = urllib.parse.urlsplit(url)
     host = (pu.hostname or "").lower()
     if pu.scheme.lower() != "https" and host not in ("127.0.0.1", "localhost", "::1"):
         die(f"refusing to send admin key over non-HTTPS origin: {url}")
+    cfg_orig = _configured_relay_origin()
+    if cfg_orig is not None and _origin(url) != cfg_orig:
+        die(f"refusing to send relay credentials to {url}: configured push.relay_url origin is {cfg_orig[0]}://{cfg_orig[1]}")
+
+def admin_call(url, body, timeout=20):
+    check_admin_origin(url)
     req = urllib.request.Request(url + "/admin/routes", data=json.dumps(body).encode(), method="POST",
                                  headers={"authorization": "Bearer " + read_admin_key(), "content-type": "application/json", "user-agent": "tracker-relay-admin"})
     opener = urllib.request.build_opener(_NoRedirect())
@@ -470,6 +505,7 @@ def cmd_route(a):
     if a.op == "add":
         if not (a.monitor_id and a.routine_url and a.tracker): die("route add needs MONITOR_ID --routine-url --tracker (and --routine-id, the short id in ROUTINE_WEBHOOK_SECRET_<id>, unless this shell has exactly one)")
         if not a.routine_url.startswith("https://"): die("routine url must be https")
+        check_admin_origin(url)
         k, how, sid = resolve_key(a.routine_id, a.routine_url)
         code, b = admin_call(url, {"op": "put", "monitor_id": a.monitor_id, "url": a.routine_url, "key": k, "tracker": a.tracker, "agent": a.agent or ""})
         if code == 200:
@@ -593,23 +629,30 @@ def cmd_teardown(a):
     aid = account_id()
     r = wr(["delete", "--name", a.name, "--force"], check=False)
     gone = r.returncode == 0 or "does not exist" in (r.stdout + r.stderr) or "10007" in (r.stdout + r.stderr)
-    title = f"{a.name}-dedup"
-    kv = [n["id"] for n in json.loads(wr(["kv", "namespace", "list"]).stdout or "[]") if n.get("title") == title]
     errors = []
-    for i in kv:
-        d = wr(["kv", "namespace", "delete", "--namespace-id", i, "--skip-confirmation"], check=False)
-        if d.returncode: errors.append(f"kv {i}: " + scrub((d.stderr or d.stdout)[-300:]))
-    left = [n["id"] for n in json.loads(wr(["kv", "namespace", "list"]).stdout or "[]") if n.get("title") == title]  # re-list: prove it
+    if not gone:
+        errors.append("worker delete: " + scrub((r.stderr or r.stdout)[-300:]))
     worker_left = None
     if os.environ.get("CLOUDFLARE_API_TOKEN"):
         w = api("GET", f"/accounts/{os.environ['CLOUDFLARE_ACCOUNT_ID']}/workers/scripts/{a.name}/settings")
         worker_left = bool(w and w.get("success"))
-    f = admin_key_file(); had_key = os.path.exists(f)
-    if had_key: os.remove(f)
+    title = f"{a.name}-dedup"
+    kv = [n["id"] for n in json.loads(wr(["kv", "namespace", "list"]).stdout or "[]") if n.get("title") == title]
+    if gone and worker_left is not True:
+        for i in kv:
+            d = wr(["kv", "namespace", "delete", "--namespace-id", i, "--skip-confirmation"], check=False)
+            if d.returncode: errors.append(f"kv {i}: " + scrub((d.stderr or d.stdout)[-300:]))
+        left = [n["id"] for n in json.loads(wr(["kv", "namespace", "list"]).stdout or "[]") if n.get("title") == title]  # re-list: prove it
+    else:
+        left = list(kv)
     zero = gone and not left and worker_left is not True
-    audit_log("teardown", worker=a.name, account_id=aid, verified_zero=zero, kv_deleted=[i for i in kv if i not in left], kv_remaining=left, admin_key_removed=had_key)
+    f = admin_key_file(); had_key = os.path.exists(f); removed_key = False
+    if zero and had_key:
+        os.remove(f); removed_key = True
+    setup_cleared = clear_deploy(a.name) if zero else False
+    audit_log("teardown", worker=a.name, account_id=aid, verified_zero=zero, kv_deleted=[i for i in kv if i not in left], kv_remaining=left, admin_key_removed=removed_key, setup_cleared=setup_cleared)
     out({"ok": zero, "worker_deleted": gone, "worker_still_listed": worker_left, "kv_deleted": [i for i in kv if i not in left],
-         "kv_remaining": left, "admin_key_removed": had_key, "errors": errors, "verified_zero": zero,
+         "kv_remaining": left, "admin_key_removed": removed_key, "setup_cleared": setup_cleared, "errors": errors, "verified_zero": zero,
          "manual": "delete the Cloudflare API token yourself: My Profile > API Tokens > the relay token > Delete"})
     sys.exit(0 if zero else 1)
 

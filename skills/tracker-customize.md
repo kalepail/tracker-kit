@@ -1,6 +1,6 @@
 ---
 name: tracker-customize
-kit_version: v0.7.1
+kit_version: v0.7.2
 description: >-
   Add or tune optional modules on any story: bot-owned scripts and bot_fetch
   sources, living interest profiles, opt-in cross-bot dedup, report kinds or
@@ -9,7 +9,7 @@ description: >-
 ---
 # Customize a story
 
-Kit `v0.7.1`. `K=/workspace/trackers/kit/tracker.py`.
+Kit `v0.7.2`. `K=/workspace/trackers/kit/tracker.py`.
 Every story keeps the 5 core obligations (`CHARTER.md`); every module below is opt-in and validated before saving (`$K ext <slug> schema` prints the full JSON schema).
 
 ## Extensions (`ext`)
@@ -21,7 +21,7 @@ Every story keeps the 5 core obligations (`CHARTER.md`); every module below is o
 - **Upgrade-safe scripts (`command`):** place per-bot scripts in `/workspace/trackers/<slug>/scripts/` and add `{"name":"...","type":"command","command":"python3 {scripts}/fetch.py","timeout":30}` (supports `{scripts}`, `{story}`, `{kit}`). `install.sh` swaps only `kit/`, so bot scripts survive upgrades.
 - **Scrubbed environment:** `command` sources run with an allow-listed environment (`PATH`, `HOME`, `USER`, `LANG`, `TZ`, `TMPDIR`, `PYTHON*`, `TRACKER_*`). Optional `env_allow` passes specific non-secret env vars while blocking fleet secrets (`CLOUDFLARE_*`, `PARALLEL_*`, `RELAY_ADMIN_*`, `ROUTINE_WEBHOOK_SECRET_*`). For authenticated external tools (X bookmarks, private GitHub), prefer a `bot_fetch` source via the bot's read-only plugin/OAuth tool rather than putting tokens into script environments.
 - **`bot_fetch` sources:** declare plugin/tool-driven signals or scheduled web searches with `{"name":"...","type":"bot_fetch","plugin":"...","how":"..."}`. Record runs via `$K source record <slug> <name> '<json>'` (or `--empty` / `--error "<msg>"` so `orphans` tracks repeated failures).
-  - *Scheduled web search example:* `{"name":"web","type":"bot_fetch","every":"1d","how":"run a dated web search for '<query>' (built-in web search, or parallel-cli search --mode fast --max-results 5 --json when Parallel is enabled); open 1-3 primary links and record opened"}`
+  - *Scheduled web search (`$0` built-in):* `{"name":"web","type":"bot_fetch","every":"1d","how":"run a dated built-in web search for '<query>'; open 1-3 primary links and record opened"}` *(add `"plugin":"Parallel"` and `parallel-cli search --mode fast --max-results 5 --json` only when on-demand Parallel is approved)*.
   - *Public X Watch example:* `{"name":"x-acct","type":"x_search","query":"from:<handle>","keep":["<handle>"],"min_likes":0,"every":"4h"}` (or set story `x.keep` so low-like official posts pass `xfilter`).
 - **Item schema & `first_run`:** both `command` stdout and `bot_fetch` `source record` expect a JSON list of items `[{"id":"...","title":"...","url":"...","date":"YYYY-MM-DD","content":"..."}]` (optional `author`). `"every"` controls eligibility on a wake (it does not create wakes without `push` + Tail Slap) — omit it on daily scheduled bots to avoid cron-drift skips. Test scripts safely with `$K source run <slug> --dry-run`. `reading-list` sources default to `"first_run": "emit"` (ready on run 1); Watch and Custom sources default to `"first_run": "baseline"` (set `"first_run": "emit"` if existing recent items should surface on run 1).
 - **Kit-run & push sources:** `url`, `rss` (`urls`, case-insensitive Python regexes `match`/`exclude`/`source_match` with lookaheads supported, optional `max_bytes` default 15 MB / max 25 MB for large feeds), `sec_edgar` (needs plain `Name email@domain` User-Agent), `price` (`via: "yahoo"` runs in kit; other `via` runs in bot), and `command`. Adding a `push` block on `rss`, `sec_edgar`, `price (yahoo)`, or `x_profiles` lets Tail Slap poll between sweeps (`$K relay <slug> apply`; `x_profiles` requires `PARALLEL_API_KEY` on Tail Slap).

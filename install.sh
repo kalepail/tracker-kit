@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or repair the tracker kit at a pinned release. No git or GitHub login needed.
 # usage: bash install.sh [tag] [dest]
-#   tag  default: the VERSION in this script's release (v0.7.1)
+#   tag  default: the VERSION in this script's release (v0.7.2)
 #   dest default: /workspace/trackers/kit
 #   TRACKER_KIT_TARBALL=/path/kit.tar.gz installs from a local tarball (offline, or a release built from a checkout)
 #   TRACKER_KIT_SHA256=<64-hex> optionally pins the tarball's SHA-256 before unpacking
@@ -12,10 +12,14 @@
 # dest.prev-<timestamp>. A failed check leaves dest exactly as it was. Exit 0 = installed and verified.
 set -euo pipefail
 REPO="kalepail/tracker-kit"
-TAG="${1:-v0.7.1}"
+TAG="${1:-v0.7.2}"
 DEST="${2:-/workspace/trackers/kit}"
-TMP="$(mktemp -d)"; NEW=""
-cleanup() { rm -rf "$TMP"; if [ -n "$NEW" ] && [ -d "$NEW" ]; then rm -rf "$NEW"; fi; }
+TMP="$(mktemp -d)"; NEW=""; LOCK=""; LOCKED=0
+cleanup() {
+  rm -rf "$TMP"
+  if [ -n "$NEW" ] && [ -d "$NEW" ]; then rm -rf "$NEW"; fi
+  if [ "$LOCKED" = "1" ] && [ -n "$LOCK" ]; then rmdir "$LOCK" 2>/dev/null || true; fi
+}
 trap cleanup EXIT
 fail() { echo "install failed: $*; $DEST left as it was"; exit 1; }
 
@@ -53,13 +57,27 @@ GOT="$(tr -d '[:space:]' < "$SRC/VERSION")"
 
 # build the new kit beside dest and prove it works before anything that runs today is touched
 mkdir -p "$(dirname "$DEST")"
-NEW="$DEST.new-$$"; rm -rf "$NEW"; mkdir -p "$NEW"
+LOCK="${DEST}.install.lock"
+w=0
+while ! mkdir "$LOCK" 2>/dev/null; do
+  w=$((w + 1))
+  [ "$w" -le 30 ] || fail "another install is in progress ($LOCK held for 15s)"
+  sleep 0.5
+done
+LOCKED=1
+NEW="$(mktemp -d "${DEST}.new-XXXXXX")"
 ( cd "$SRC" && tar -cf - . ) | ( cd "$NEW" && tar -xf - )
 chmod +x "$NEW"/*.py "$NEW/relay/relay.py"
 PYTHONDONTWRITEBYTECODE=1 python3 "$NEW/tracker.py" selfcheck > "$TMP/selfcheck.log" 2>&1 || { cat "$TMP/selfcheck.log"; fail "self-check of the new kit failed"; }
 
 PREV=""
-if [ -d "$DEST" ]; then PREV="$DEST.prev-$(date +%Y%m%d-%H%M%S)"; mv "$DEST" "$PREV"; fi
+if [ -d "$DEST" ]; then
+  TS="$(date +%Y%m%d-%H%M%S)"
+  PREV="$DEST.prev-${TS}-$$"
+  n=1
+  while [ -e "$PREV" ]; do PREV="$DEST.prev-${TS}-$$-$n"; n=$((n + 1)); done
+  mv "$DEST" "$PREV"
+fi
 if ! mv "$NEW" "$DEST"; then
   if [ -n "$PREV" ]; then mv "$PREV" "$DEST"; fi
   fail "could not move the new kit into place (previous kit restored)"

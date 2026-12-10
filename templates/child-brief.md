@@ -14,4 +14,4 @@ Do now, using the tracker-child skill with slug {{slug}}:
 3. Create your routines (I can't create them for you): {{cron_line}}. Every routine prompt starts with the gate from tracker-child (with `--kind`), so a retired story's routine removes itself. Record each one with `tracker.py routine {{slug}} <kind> --id <id>`, where <kind> is digest, sweep or push (the routine's name without `tracker-`).
 4. {{push_step}}
 5. Reply to me with one line: ready, or what's blocking. Then tell the owner what you watch and when they'll hear from you.
-Retiring: the owner can tell you "stop" in your own chat; follow tracker-child "Retire the story" and then tell me.
+Retiring: the owner can tell you "stop" in your own chat; follow tracker-child "Retire or unenroll" and then tell me.

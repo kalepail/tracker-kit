@@ -12,7 +12,6 @@ export default {
     if (pollerOnly(env)) return json(503, { error: "Parallel webhooks are off on this poller-only relay (redeploy with --full and set PARALLEL_WEBHOOK_SECRET)" });
     const missing = missingSecrets(env);
     if (missing.length) return json(503, { error: "relay not configured", missing });
-    if (!env.PARALLEL_WEBHOOK_SECRET) return json(503, { error: "relay not configured", missing: ["PARALLEL_WEBHOOK_SECRET"] });
     const body = await req.text();
     const tol = toleranceS(env);
     const vr = await verifyDetail(req.headers, body, env.PARALLEL_WEBHOOK_SECRET!, Date.now() / 1000, tol);

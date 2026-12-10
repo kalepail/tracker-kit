@@ -1,6 +1,6 @@
 ---
 name: tracker-report
-kit_version: v0.7.1
+kit_version: v0.7.2
 description: >-
   Format and verify outbound messages before sending across Watch alerts, Watch
   digests, and curated reading lists. Use every time a fleet bot drafts a
@@ -9,7 +9,7 @@ description: >-
 ---
 # Tracker report
 
-Kit `v0.7.1`. `K=/workspace/trackers/kit/tracker.py`.
+Kit `v0.7.2`. `K=/workspace/trackers/kit/tracker.py`.
 Check `$K ext <slug> show` before drafting so you follow the story's output kind (`alert`, `digest`, or `reading-list`) and any custom sections, limits, or labeled signal.
 
 ## Universal hard floor (all output kinds)
@@ -35,7 +35,7 @@ why it matters to you: <one present-tense line tied to affects_you>
 
 Why each Watch rule exists:
 - **Opened web sources:** record every non-X link with `$K opened` after actually reading the page (never a snippet or failed fetch) so numbers and dates come from the actual source. Date facts by publish date (add `late catch` if >7 days old).
-- **Primary attribution on X facts:** X posts in `what changed` require either a corroborating opened web link or explicit primary attribution (`per @handle`) only for primary/official handles in this story's `x.keep` so rumors stay under `on x` as unconfirmed. An X-only Watch can omit `on x` when primary facts are already under `what changed`.
+- **Primary attribution on X facts:** X posts in `what changed` require either a corroborating opened web link or explicit primary attribution (`per @handle`) for primary/official handles (preferring handles in this story's `x.keep`) matching the cited post's account so rumors stay under `on x` as unconfirmed. An X-only Watch can omit `on x` when primary facts are already under `what changed`.
 - **No re-alerting in `mode: both` digests:** recap items already alerted since the last digest in one line each under `already sent` (`$K digest <slug>` lists them).
 - **Opt-in labeled signal:** only when configured in `extensions.report.signal`, include one labeled line with the required disclaimer (`opinion, not advice`), one allowed label, confidence if required, and an opened source. Paired with a `what would flip it` section, it satisfies the `why it matters` check.
 - **Length & repeats:** keep alerts under 140 words and digests under 220 words (unless `extensions.report.max_words` / `digest_max_words` overrides). Review `lint` `repeats` (and run `$K sent <slug> check` early on X-only Watchers) and drop news already covered unless this story adds a new angle.

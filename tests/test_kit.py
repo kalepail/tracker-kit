@@ -153,6 +153,18 @@ def selfcheck():
             m = _re.search(r"(?im)^kit_version:\s*(v\d+\.\d+\.\d+)", open(os.path.join(sdir, fn)).read())
             if not m or m.group(1) != v: bad_pins.append(f"{fn}={m.group(1) if m else 'missing'}")
         check("all canonical skills/ match VERSION (no skill drift)", not bad_pins, bad_pins)
+    sums_path = os.path.join(KIT, "SHA256SUMS")
+    if os.path.isfile(sums_path):
+        import hashlib as _hl
+        bad_sums = []
+        for line in open(sums_path):
+            parts = line.strip().split(None, 1)
+            if len(parts) != 2: continue
+            want, rel = parts[0], parts[1].lstrip("*")
+            fp = os.path.join(KIT, rel)
+            if not os.path.isfile(fp) or _hl.sha256(open(fp, "rb").read()).hexdigest() != want:
+                bad_sums.append(rel)
+        check("SHA256SUMS digests match kit files on disk", not bad_sums, bad_sums)
 
 def full():
     e = Env()
@@ -606,6 +618,21 @@ def install_test():
         check("install: verified kit swapped in, previous kit kept as kit.prev-*, no kit.new-* left",
               r.returncode == 0 and open(os.path.join(dest, "VERSION")).read().strip() == ver and len(prev) == 1
               and os.path.exists(os.path.join(os.path.dirname(dest), prev[0], "OLD_MARKER")) and not [n for n in os.listdir(os.path.dirname(dest)) if ".new-" in n], r.stdout + r.stderr)
+        # v0.7.2 K-27: same-second back-to-back installs create distinct sibling kit.prev-* dirs with zero nesting or leftovers
+        stub_bin = os.path.join(d, "stub-bin"); os.makedirs(stub_bin)
+        stub_date = os.path.join(stub_bin, "date")
+        open(stub_date, "w").write("#!/bin/sh\necho 20261209-120000\n"); os.chmod(stub_date, 0o755)
+        def I_fixed(tb):
+            return subprocess.run(["bash", os.path.join(KIT, "install.sh"), ver, dest], capture_output=True, text=True, timeout=180,
+                                  env={**os.environ, "PATH": stub_bin + ":" + os.environ.get("PATH", ""), "TRACKER_KIT_TARBALL": tb, "PYTHONDONTWRITEBYTECODE": "1"})
+        tb_good = tarball("good2.tgz")
+        r_a = I_fixed(tb_good); r_b = I_fixed(tb_good)
+        prev_all = sorted(n for n in os.listdir(os.path.dirname(dest)) if n.startswith("kit.prev-"))
+        nested = [n for n in prev_all if os.path.exists(os.path.join(os.path.dirname(dest), n, "kit"))]
+        leftovers = [n for n in os.listdir(os.path.dirname(dest)) if ".new-" in n or ".install.lock" in n]
+        check("install: same-second back-to-back installs make distinct sibling kit.prev-* dirs with no nesting or lock/new leftovers",
+              r_a.returncode == 0 and r_b.returncode == 0 and len(prev_all) == 3 and not nested and not leftovers,
+              f"rc=({r_a.returncode},{r_b.returncode}) prev={prev_all} nested={nested} leftovers={leftovers}")
     finally:
         shutil.rmtree(d, ignore_errors=True)
 

@@ -16,7 +16,7 @@ Glimcastor is the parent orchestrator for **read-only information bots** sharing
 2. **Reading Lists & Digests (`profile: "reading-list"`):** Monitor-free curated lists built from personal signals (X activity, GitHub, RSS, transcripts, local workspace scripts), a living interest profile, and per-bot dedup.
 3. **Custom / Ejected Read-Only Bots (`profile: "custom"`):** Bots with bespoke prompts, scripts, or schedules that stay visible in the fleet by keeping the 5 core obligations below.
 
-The core costs $0 and needs zero external API keys; Parallel (on-demand search/extract or monitors), personal X, Tail Slap, and other read-only connectors are added only when a bot needs them.
+The core costs $0 and needs zero external API keys; Parallel (on-demand search/extract or monitors), personal X, Tail Slap, and other read-only connectors are optional modules proactively suggested with clear cost/benefit when a bot would clearly benefit (never required up front).
 
 Bots that perform write actions (posting or blocking on X, placing trades, moving funds, editing external repos) sit outside Glimcastor's fleet — leave those to a general bot builder or standalone setup.
 
