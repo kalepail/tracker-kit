@@ -17,11 +17,11 @@ The owl picks up faint signals; the beaver shapes the flow: the dam is catch-up,
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.1/install.sh -o /tmp/tracker-kit-install.sh \
-  && bash /tmp/tracker-kit-install.sh v1.0.1 /workspace/trackers/kit
+curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.2/install.sh -o /tmp/tracker-kit-install.sh \
+  && bash /tmp/tracker-kit-install.sh v1.0.2 /workspace/trackers/kit
 ```
 
-This installs the pinned release `v1.0.1` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
+This installs the pinned release `v1.0.2` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
 default (`TRACKER_KIT_ALLOW_BRANCH=1` is dev-only), supports optional `TRACKER_KIT_SHA256=<sha256>` tarball pinning,
 checks every file (including `CHARTER.md` and `skills/tracker-*.md`) against `SHA256SUMS`, keeps any previous copy as
 `kit.prev-<timestamp>`, and runs the offline self-check on the new copy before swapping it in (a failed check leaves
@@ -37,6 +37,12 @@ Relay version: `RELAY_VERSION` is `1.0.1` (`feed`, `json`, and `url` push poller
 zero domain-specific code, plus `403`/`429` rate-limit diagnostics). Existing `0.6.1+` Workers stay compatible for `feed` pollers and Parallel monitor webhooks;
 redeploy (`python3 relay/relay.py deploy`, or `--poller-only`) when enabling `url` or `json` push pollers or running
 without Parallel. Routes, secrets, mode, and heartbeats carry over automatically.
+
+## v1.0.2: Source-error pruning, log-line hardening & cross-bot digest dedup
+
+- **No ghost `source_errors`:** `ext rm sources <name>` prunes the removed source's state entry in `state.json`, and `orphans` filters `source_errors` to enabled declared sources only.
+- **Single-line `log.md` hardening:** `tracker.py log` rejects multi-line arguments (catching unclosed shell quotes) and scrubs secrets; `log_line` collapses embedded newlines so `log.md` stays strictly one bullet per line; `tracker-run` documents file-tool / single-quoted `<<'EOF'` `baseline.md` updates.
+- **Cross-bot digest dedup guidance:** `tracker-intake` and `tracker-customize` note `kinds: ["alert","digest"]` in `dedup.read_from` when reading from `scheduled`/`both` Watchers.
 
 ## v1.0.1: Snapshot Monitors, rate-limit diagnostics & live E2E hardening
 

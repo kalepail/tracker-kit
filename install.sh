@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or repair the tracker kit at a pinned release. No git or GitHub login needed.
 # usage: bash install.sh [tag] [dest]
-#   tag  default: the VERSION in this script's release (v1.0.1)
+#   tag  default: the VERSION in this script's release (v1.0.2)
 #   dest default: /workspace/trackers/kit
 #   TRACKER_KIT_TARBALL=/path/kit.tar.gz installs from a local tarball (offline, or a release built from a checkout)
 #   TRACKER_KIT_SHA256=<64-hex> optionally pins the tarball's SHA-256 before unpacking
@@ -12,7 +12,7 @@
 # dest.prev-<timestamp>. A failed check leaves dest exactly as it was. Exit 0 = installed and verified.
 set -euo pipefail
 REPO="kalepail/tracker-kit"
-TAG="${1:-v1.0.1}"
+TAG="${1:-v1.0.2}"
 DEST="${2:-/workspace/trackers/kit}"
 TMP="$(mktemp -d)"; NEW=""; LOCK=""; LOCKED=0
 cleanup() {

@@ -476,7 +476,15 @@ def cmd_runlog(a):
     out({"ok": True, "logged": line, "last_run": s_["last_run"], **({"last_digest_slot_at": s_["last_digest_slot_at"]} if s_.get("last_digest_slot_at") else {})})
 
 def log_line(slug, text):
-    with open(p(slug, "log.md"), "a") as f: f.write(f"- {now().strftime('%Y-%m-%d %H:%M %Z')} {text}\n")
+    clean = " ".join(str(text).splitlines()).strip()
+    with open(p(slug, "log.md"), "a") as f: f.write(f"- {now().strftime('%Y-%m-%d %H:%M %Z')} {clean}\n")
+
+def cmd_log(a):
+    cfg(a.slug)
+    if "\n" in a.text or "\r" in a.text:
+        die("log text must be a single line (check for unclosed shell quotes)")
+    log_line(a.slug, scrub(a.text))
+    out({"ok": True})
 
 def cmd_new(a):
     if not SLUG_NEW.match(a.slug): die(f"slug must be lowercase letters, digits and '-' (max 64), got {a.slug!r}")
@@ -2430,8 +2438,9 @@ def find_orphans():
                                         f"{bot_name(c)}: check its routine list, then tracker.py routine {s_} old --id {x['name']} --gone (deleted) or --paused"})
         try: s_st = st(s_); ss_all = (s_st.get("sources") or {})
         except Corrupt: s_st = {}; ss_all = {}
+        active_srcs = {x.get("name") for x in (ext_of(c).get("sources") or []) if isinstance(x, dict) and x.get("enabled", True)}
         for n, v in ss_all.items():
-            if v.get("errors", 0) >= 3:
+            if n in active_srcs and v.get("errors", 0) >= 3:
                 source_errors.append({"tracker": s_, "source": n, "errors": v["errors"], "last_error": v.get("last_error"),
                                       "fix": f"tracker.py source list {s_}; fix it with tracker.py ext {s_} add sources '<fixed json>', or rm it: tracker.py ext {s_} rm sources {n}"})
         ad = c.get("adopted") or {}
@@ -3098,6 +3107,12 @@ def cmd_ext(a):
     prune(new); errs = ext_errors(new, c)
     if errs: out({"ok": False, "errors": errs, "hint": "nothing saved; `tracker.py ext SLUG schema` prints the schema"}); sys.exit(3)
     mutate(a.slug, lambda c_: c_.__setitem__("extensions", new) if new else c_.pop("extensions", None))
+    if a.action == "rm" and lst == "sources":
+        with state_lock(a.slug):
+            s_ = st(a.slug)
+            if isinstance(s_.get("sources"), dict) and val in s_["sources"]:
+                s_["sources"].pop(val, None)
+                save(p(a.slug, "state.json"), s_)
     log_line(a.slug, f"extensions {a.action}: {ext_short(cfg(a.slug))}")
     out({"ok": True, "extensions": new, "short": ext_short(cfg(a.slug))})
 
@@ -3941,7 +3956,7 @@ def main():
     pl.set_defaults(f=cmd_pushlog)
     rl = sp.add_parser("runlog"); rl.add_argument("slug"); rl.add_argument("--kind", required=True); rl.add_argument("--count", action="append", metavar="NAME=N")
     rl.add_argument("--result", help="quiet (default when no alert count), sent, shadow ..."); rl.add_argument("--note"); rl.set_defaults(f=cmd_runlog)
-    l = sp.add_parser("log"); l.add_argument("slug"); l.add_argument("text"); l.set_defaults(f=lambda a: (cfg(a.slug), log_line(a.slug, a.text), out({"ok": True})))
+    l = sp.add_parser("log"); l.add_argument("slug"); l.add_argument("text"); l.set_defaults(f=cmd_log)
     hk = sp.add_parser("hook"); hk.add_argument("slug"); hk.add_argument("--url"); hk.add_argument("--off", action="store_true", help="remove the webhook (relay teardown)"); hk.set_defaults(f=cmd_hook)
     sp.add_parser("selfcheck").set_defaults(f=cmd_selfcheck)
     GATE["on"] = sys.argv[1:2] == ["gate"]

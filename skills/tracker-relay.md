@@ -1,13 +1,13 @@
 ---
 name: tracker-relay
-kit_version: v1.0.1
+kit_version: v1.0.2
 description: >-
   Deploy, check, repair, wire routes on, or tear down Tail Slap (Worker 1.0.1,
-  kit v1.0.1), the optional Cloudflare Workers relay that rings child bot push
+  kit v1.0.2), the optional Cloudflare Workers relay that rings child bot push
   routines from fast pollers (RSS/Atom, JSON APIs, URL diffs) and/or Parallel
   monitor webhooks on the owner's own Cloudflare account.
 ---
-# Tail Slap (kit v1.0.1 / Worker 1.0.1)
+# Tail Slap (kit v1.0.2 / Worker 1.0.1)
 
 Tail Slap runs on the owner's own free Cloudflare account and rings child bots' webhook routines (`Authorization: Bearer <sender key>`) in two modes:
 - **Poller-only mode (`--poller-only`, zero Parallel account needed):** polls `feed` (RSS/Atom), `json` (JSON list or numeric threshold), and `url` (page text hash diff or regex match) sources every 10 minutes on `story_<slug>` routes and rings `source.new` doorbells.

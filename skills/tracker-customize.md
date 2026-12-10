@@ -1,6 +1,6 @@
 ---
 name: tracker-customize
-kit_version: v1.0.1
+kit_version: v1.0.2
 description: >-
   Add or tune optional modules on any story: generic HTTP/script/bot sources
   (rss, json, url, command, x_search, bot_fetch), living interest profiles,
@@ -9,7 +9,7 @@ description: >-
 ---
 # Customize a story
 
-Kit `v1.0.1`. `K=/workspace/trackers/kit/tracker.py`.
+Kit `v1.0.2`. `K=/workspace/trackers/kit/tracker.py`.
 Every story keeps the 5 core obligations (`CHARTER.md`); every module below is opt-in and validated before saving (`$K ext <slug> schema` prints the full JSON schema).
 
 ## Extensions (`ext`)
@@ -39,7 +39,7 @@ Set `interest_profile` (`{"file": "<path>/interests.md"}` or `--interest-profile
 
 ## Per-bot dedup & opt-in read groups (`sent`)
 Each bot owns its own append-only sent log (`<story>/sent.jsonl` by default, or `dedup.sent_file`):
-- Configure `dedup`: `{"own_days": 30, "read_from": [{"slug": "<other-bot>", "days": 7, "kinds": ["alert"]}]}`.
+- Configure `dedup`: `{"own_days": 30, "read_from": [{"slug": "<other-bot>", "days": 7, "kinds": ["alert"]}]}` (include `"digest"` in `kinds` for `scheduled`/`both` Watchers whose output is digests).
 - Watchers cross-read other Watchers' alerts for 48h by default while leaving reading lists unread unless opted in; reading lists and custom bots can opt into reading specific Watchers' alerts.
 - CLI: `$K sent <slug> check <urls...|--file F>`, `$K sent <slug> record ...`, `$K sent <slug> list [--days N]`. Canonicalizes redirects, strips host-scoped tracking params, and matches X posts by status ID (`x:<id>`).
 

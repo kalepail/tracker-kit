@@ -302,5 +302,36 @@ else:
               and "$20/mo" in (ev0.get("previous_content") or "")
               and [ci["url"] for ci in ev0.get("citations", [])] == ["https://example.org/pricing", "https://example.org/blog/pricing"],
               f"rc={c_sn} out={o_sn} err={err_sn}")
+
+        # 11. v1.0.2 ext rm sources prunes state.json + orphans ignores removed/disabled sources with >=3 errors
+        R("new", "rmsrc", "--title", "Src Prune", "--mode", "scheduled", "--every-days", "1")
+        R("ext", "rmsrc", "add", "sources", json.dumps({"name": "bad-bot", "type": "bot_fetch", "how": "test"}))
+        R("ext", "rmsrc", "add", "sources", json.dumps({"name": "dis-bot", "type": "bot_fetch", "how": "test"}))
+        for _ in range(3):
+            R("source", "record", "rmsrc", "bad-bot", "--error", "boom")
+            R("source", "record", "rmsrc", "dis-bot", "--error", "boom2")
+        _, orp_before, *_ = R("orphans")
+        R("ext", "rmsrc", "rm", "sources", "bad-bot")
+        R("ext", "rmsrc", "add", "sources", json.dumps({"name": "dis-bot", "type": "bot_fetch", "how": "test", "enabled": False}))
+        st_rm = json.load(open(os.path.join(T, "rmsrc", "state.json")))
+        _, orp_after, *_ = R("orphans")
+        check("v1.0.2 ext rm sources prunes state and orphans ignores removed/disabled failing sources",
+              len([x for x in orp_before["source_errors"] if x["tracker"] == "rmsrc"]) == 2
+              and "bad-bot" not in (st_rm.get("sources") or {})
+              and len([x for x in orp_after["source_errors"] if x["tracker"] == "rmsrc"]) == 0,
+              f"before={orp_before['source_errors']} st={st_rm.get('sources')} after={orp_after['source_errors']}")
+
+        # 12. v1.0.2 log rejects multiline shell dumps & scrubs tokens; runlog collapses newlines to 1 line
+        c_ml, _, o_ml, err_ml = R("log", "rmsrc", "line one\npython3 tracker.py mark rmsrc noise x")
+        c_tok_log, *_ = R("log", "rmsrc", "checked with whsec_1234567890123456 ok")
+        c_rl_nl, *_ = R("runlog", "rmsrc", "--kind", "sweep", "--result", "quiet", "--note", "note line1\nnote line2")
+        log_txt = open(os.path.join(T, "rmsrc", "log.md")).read()
+        log_lines = [ln for ln in log_txt.splitlines() if ln.strip()]
+        check("v1.0.2 log rejects multiline text & scrubs secrets; runlog keeps log.md strictly one bullet per line",
+              c_ml != 0 and "single line" in (o_ml + err_ml)
+              and c_tok_log == 0 and "whsec_1234567890123456" not in log_txt
+              and c_rl_nl == 0 and "note line1 note line2" in log_txt
+              and all(ln.startswith("- ") for ln in log_lines),
+              f"ml=({c_ml},{o_ml},{err_ml}) lines={log_lines}")
     finally:
         e.close()

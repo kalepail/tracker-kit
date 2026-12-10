@@ -1,6 +1,6 @@
 ---
 name: tracker-intake
-kit_version: v1.0.1
+kit_version: v1.0.2
 description: >-
   Turn any user's request into a running read-only bot: discover and prove the
   right primary source(s), choose the trigger/cadence mechanism (bot routine,
@@ -9,7 +9,7 @@ description: >-
 ---
 # Tracker intake
 
-Kit `v1.0.1`. `K=/workspace/trackers/kit/tracker.py`.
+Kit `v1.0.2`. `K=/workspace/trackers/kit/tracker.py`.
 Scope check first: Glimcastor builds and manages **read-only information bots** sharing one `$0`, zero-key kit. If a request needs external write actions (posting/blocking on X, placing trades, moving money, editing external repos), explain that it sits outside Glimcastor's read-only floor and belongs in a general bot builder or standalone bot.
 
 ## Two orthogonal choices: Trigger/Cadence + Sources
@@ -75,7 +75,7 @@ Ask one focused question at a time (**skip anything the user already answered**)
 Build cleanly:
 - `$K new <slug> --title "<title>" [--affects "<why>"] --mode scheduled --profile reading-list --every-days 1 --hour 8 --minute 0 --host child --interest-profile default --retirement unenroll` (or `--profile custom` for neutral `kind: "custom"` bots; add `--monitor` if an open-web monitor was approved).
 - Add sources with `$K ext <slug> add sources '<json>'` and tune caps with `$K ext <slug> set 'report.max_items=8'`. Prove each source first with `$K source run <slug> --dry-run` (verifies clean items without marking seen). `reading-list` sources default to `"first_run": "emit"`; Watch and Custom sources default to `"first_run": "baseline"`.
-- Configure opt-in cross-bot dedup via `$K set <slug> 'dedup.read_from=[{"slug":"<bot>","days":7,"kinds":["alert"]}]'`.
+- Configure opt-in cross-bot dedup via `$K set <slug> 'dedup.read_from=[{"slug":"<bot>","days":7,"kinds":["alert"]}]'` (use `["alert","digest"]` for `scheduled` or `both` Watchers so digests aren't repeated).
 - Run `$K brief <slug>`, create the child bot via `CreateAgent` with `brief.name` + `brief.description`, save `owner.agent_id` and `owner.agent_name` (exact `brief.name`) via `$K set`, paste `brief.brief` inline (never a file path) **once** via `SendToAgent`, and wait for ready.
 
 ---
