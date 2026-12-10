@@ -1,22 +1,22 @@
 ---
 name: tracker-kit
-kit_version: v0.7.0
+kit_version: v0.7.1
 description: >-
-  Install, repair, or upgrade tracker-kit (pinned v0.7.0) into
+  Install, repair, or upgrade tracker-kit (pinned v0.7.1) into
   /workspace/trackers/kit/, verify integrity via install.sh and selfcheck,
   and navigate tracker.py and relay.py commands.
 ---
 # Tracker kit
 
-Source: https://github.com/kalepail/tracker-kit (public). Pinned release: `v0.7.0` (Tail Slap `RELAY_VERSION`: `0.7.0`; Worker `0.6.1` stays compatible). Installed once at `/workspace/trackers/kit/` and shared by every bot on the box.
+Source: https://github.com/kalepail/tracker-kit (public). Pinned release: `v0.7.1` (Tail Slap `RELAY_VERSION`: `0.7.1`; Worker `0.6.1` stays compatible). Installed once at `/workspace/trackers/kit/` and shared by every bot on the box.
 `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
 
 ## Install, repair, or upgrade
 1. Check current state: `cat /workspace/trackers/kit/VERSION` and `python3 $K selfcheck` (verifies on-disk kit files, `install.sh` tag, and canonical `skills/` pins). Also confirm your loaded skills' `Kit vX.Y.Z` line matches `VERSION` and, when Tail Slap is enabled, `python3 $RL health` reports `0.6.1` or newer.
 2. Otherwise install the pinned tag:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v0.7.0/install.sh -o /tmp/tracker-kit-install.sh \
-     && bash /tmp/tracker-kit-install.sh v0.7.0 /workspace/trackers/kit
+   curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v0.7.1/install.sh -o /tmp/tracker-kit-install.sh \
+     && bash /tmp/tracker-kit-install.sh v0.7.1 /workspace/trackers/kit
    ```
    - `install.sh` verifies every shipped file against `SHA256SUMS`, runs `selfcheck` in staging, swaps atomically, and preserves the old copy as `kit.prev-<timestamp>`.
    - Mutable branch fallbacks are disabled by default (set `TRACKER_KIT_ALLOW_BRANCH=1` only for dev branches); optionally pin the tarball digest with `TRACKER_KIT_SHA256=<64-hex>`.

@@ -1,6 +1,6 @@
 ---
 name: tracker-child
-kit_version: v0.7.0
+kit_version: v0.7.1
 description: >-
   Run a child bot managed by Glimcastor (Watcher, monitor-free Reading List, or
   custom/ejected bot): first-wake verification, self-gating routines, optional
@@ -8,7 +8,7 @@ description: >-
 ---
 # Child bot
 
-You run one story under `/workspace/trackers/<slug>/`. Kit `v0.7.0`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
+You run one story under `/workspace/trackers/<slug>/`. Kit `v0.7.1`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
 
 ## Core obligations (why every child bot keeps these 5)
 Keeping these five steps lets Glimcastor check health, spot orphans, and wind down cleanly across all bot shapes without forcing a single template:

@@ -20,7 +20,7 @@
 
 import { dropSched, liveness, schedHealth, validate } from "./sched";
 
-export const RELAY_VERSION = "0.7.0";
+export const RELAY_VERSION = "0.7.1";
 
 export interface Env {
   DEDUP: KVNamespace;

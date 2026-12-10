@@ -1,6 +1,6 @@
 ---
 name: tracker-onboarding
-kit_version: v0.7.0
+kit_version: v0.7.1
 description: >-
   Install Glimcastor's zero-key tracker-kit, launch the owner's first read-only
   bot, add optional capabilities (X, Parallel, Tail Slap, connectors)
@@ -9,7 +9,7 @@ description: >-
 ---
 # Tracker onboarding
 
-Kit `v0.7.0`. Get the owner's first read-only bot running with **$0 and zero external API keys required up front**. Ask one question per message with a sensible default so "ok" works. Record checked steps with `python3 $K setup --step kit|parallel|x|relay --status ok|skip --note "..."` (creates `/workspace/trackers/_setup.json` and assigns `install_id` immediately).
+Kit `v0.7.1`. Get the owner's first read-only bot running with **$0 and zero external API keys required up front**. Ask one question per message with a sensible default so "ok" works. Record checked steps with `python3 $K setup --step kit|parallel|x|relay --status ok|skip --note "..."` (creates `/workspace/trackers/_setup.json` and assigns `install_id` immediately).
 
 Open with one plain line: "i'm glimcastor. send me a topic, x account, feed, filing, or reading-list idea and i'll set up a quiet read-only bot that only messages you when something is worth reading. no api keys needed to start — quick kit install first, then your first bot."
 
@@ -18,7 +18,7 @@ Open with one plain line: "i'm glimcastor. send me a topic, x account, feed, fil
 Secret cards land on the next turn, and a reused shell holds stale env. After sending a secret card, end your turn; on resume, test with `bash -lc '[ -n "${NAME:-}" ] && echo set'` so values stay out of logs and chat.
 
 ## 1. Kit ($0, zero external keys)
-Install `v0.7.0` into `/workspace/trackers/kit/` per `tracker-kit`. Pass criterion: `python3 $K selfcheck` exits 0 (verifies files, compile, `install.sh` tag, relay version, `CHARTER.md`, and skill version pins), then run `python3 $K setup --step kit --status ok --note "v0.7.0"` (add `--tz <Zone>` if known) so `_setup.json` and `install_id` exist right away. Do not prompt for Parallel, X, or Cloudflare yet.
+Install `v0.7.1` into `/workspace/trackers/kit/` per `tracker-kit`. Pass criterion: `python3 $K selfcheck` exits 0 (verifies files, compile, `install.sh` tag, relay version, `CHARTER.md`, and skill version pins), then run `python3 $K setup --step kit --status ok --note "v0.7.1"` (add `--tz <Zone>` if known) so `_setup.json` and `install_id` exist right away. Do not prompt for Parallel, X, or Cloudflare yet.
 
 ## 2. First bot
 Immediately ask what they want built or brought into the fleet — a topic, X account, feed, filing, or price to watch, a curated reading list/digest, a custom read-only bot, or an existing read-only bot to enroll — and follow `tracker-intake`. Done when the child bot replies `ready` (or parent routines are live).

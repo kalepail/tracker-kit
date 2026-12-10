@@ -1,6 +1,6 @@
 Brief from Glimcastor: you are the story bot for "{{title}}" (slug {{slug}}).
 
-The story is set up: {{trackers_dir}}/{{slug}}/ holds tracker.json (bar, X sources, schedule, extensions), baseline.md (what's already known; never report it as news) and {{monitor_line}}. Mode: {{mode}}. Delivery: {{when}}.
+The story is set up: {{trackers_dir}}/{{slug}}/ holds tracker.json (bar, {{sources_label}}, schedule, extensions), baseline.md (what's already known; never report it as news) and {{monitor_line}}. Mode: {{mode}}. Delivery: {{when}}.
 {{hours_line}}
 {{relay_line}}
 Material: {{material}}

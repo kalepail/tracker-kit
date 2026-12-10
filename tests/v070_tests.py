@@ -395,5 +395,105 @@ def run(check, Env, TK):
                   f"1={rj1} 2={rj2} 3={rj3} wr={wr_st.get('secrets')} 4={rj4} 5={ro5}")
         finally:
             shutil.rmtree(rd, ignore_errors=True)
+
+        # 13. v0.7.1 Watch alert lint without a 'what changed' header
+        d_nohead_bad = os.path.join(e.dir, "nohead_bad.md")
+        open(d_nohead_bad, "w").write(
+            "X Watch · alert\n"
+            "tldr: Wrangler change rumored.\n\n"
+            "- Wrangler is being shut down next month.\n\n"
+            "why it matters to you: affects deploys.\n"
+        )
+        nhb_c, nhb_d, *_ = R("lint", "xw", d_nohead_bad, "--kind", "alert")
+        d_nohead_xbad = os.path.join(e.dir, "nohead_xbad.md")
+        open(d_nohead_xbad, "w").write(
+            "X Watch · alert\n"
+            "tldr: Wrangler post seen.\n\n"
+            "- Wrangler update ([post, Dec 9](https://x.com/random/status/99901))\n\n"
+            "why it matters to you: affects deploys.\n"
+        )
+        nhxb_c, nhxb_d, *_ = R("lint", "xw", d_nohead_xbad, "--kind", "alert")
+        d_nohead_bare = os.path.join(e.dir, "nohead_bare.md")
+        open(d_nohead_bare, "w").write(
+            "X Watch · alert\n"
+            "tldr: Official X update.\n\n"
+            "- cf 1.0 GA shipped per @agency.\n\n"
+            "why it matters to you: affects deploys.\n"
+        )
+        nhbare_c, nhbare_d, *_ = R("lint", "xw", d_nohead_bare, "--kind", "alert")
+        d_nohead_ok = os.path.join(e.dir, "nohead_ok.md")
+        open(d_nohead_ok, "w").write(
+            "X Watch · alert\n"
+            "tldr: Official X update.\n\n"
+            "- cf 1.0 GA shipped per @agency ([@agency, Dec 9](https://x.com/agency/status/99902))\n\n"
+            "why it matters to you: affects deploys.\n"
+        )
+        nhok_c, nhok_d, *_ = R("lint", "xw", d_nohead_ok, "--kind", "alert")
+        check("v0.7.1 Watch alert lint enforces link & X attribution even without a 'what changed' header",
+              nhb_c == 3 and any("without a link" in p_ for p_ in nhb_d["problems"])
+              and nhxb_c == 3 and any("X-only fact in 'alert'" in p_ for p_ in nhxb_d["problems"])
+              and nhbare_c == 3 and any("without a link" in p_ for p_ in nhbare_d["problems"])
+              and nhok_c == 0 and nhok_d["ok"] is True,
+              f"bad={nhb_d} xbad={nhxb_d} bare={nhbare_d} ok={nhok_d}")
+
+        # 14. v0.7.1 RSS >2 MB feed, gzip transfer, and strict max_bytes error
+        import gzip as _gzip
+        pad_desc = "x" * 2500
+        big_items = "".join(
+            f"<item><title>Workers release #{i}</title><link>https://example.org/r/{i}</link><description>{pad_desc}</description></item>"
+            for i in range(950)
+        )
+        big_xml = f'<?xml version="1.0"?><rss version="2.0"><channel><title>Big</title>{big_items}</channel></rss>'
+        assert len(big_xml.encode()) > 2_200_000
+        big_gz = _gzip.compress(big_xml.encode())
+        class _GzFeedHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path == "/gz.xml":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/rss+xml")
+                    self.send_header("Content-Encoding", "gzip")
+                    self.end_headers()
+                    self.wfile.write(big_gz)
+                elif self.path == "/plain.xml":
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/rss+xml")
+                    self.end_headers()
+                    try:
+                        self.wfile.write(big_xml.encode())
+                    except (BrokenPipeError, ConnectionResetError):
+                        pass
+                else:
+                    self.send_response(404); self.end_headers()
+            def log_message(self, *a): pass
+        fsrv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _GzFeedHandler)
+        threading.Thread(target=fsrv.serve_forever, daemon=True).start()
+        try:
+            R("new", "bigrss", "--title", "Big RSS", "--affects", "Track huge feeds", "--mode", "event")
+            R("ext", "bigrss", "add", "sources", json.dumps({"name": "gz", "type": "rss", "url": f"http://127.0.0.1:{fsrv.server_port}/gz.xml", "match": r"\bWorkers\b"}))
+            R("ext", "bigrss", "add", "sources", json.dumps({"name": "smallcap", "type": "rss", "url": f"http://127.0.0.1:{fsrv.server_port}/plain.xml", "max_bytes": 100000}))
+            gc, gd, *_ = R("source", "run", "bigrss", "--name", "gz", "--dry-run")
+            sc, sd, *_ = R("source", "run", "bigrss", "--name", "smallcap", "--dry-run")
+            check("v0.7.1 RSS handles >2 MB gzipped feeds cleanly and reports clear max_bytes error on overflow",
+                  gc == 0 and gd["sources"][0]["count"] == 950 and not gd["errors"]
+                  and sc == 1 and sd["errors"]
+                  and "exceeds 100000 byte limit" in (sd["errors"][0].get("error") or ""),
+                  f"gz={gd} | cap={sd}")
+        finally:
+            fsrv.shutdown()
+
+        # 15. v0.7.1 Monitor-free Watch child-description & child-brief wording vs monitor-enabled compat
+        _, br_bigrss, *_ = R("brief", "bigrss")
+        _, br_xw2, *_ = R("brief", "xw")
+        _, br_mw2, *_ = R("brief", "mw")
+        check("v0.7.1 child-description & child-brief drop phantom push/Tail Slap/X wording on monitor-free watches while keeping monitor-enabled unchanged",
+              "my push routine" not in br_bigrss["description"]
+              and "Tail Slap route" not in br_bigrss["description"]
+              and "shared kit." in br_bigrss["description"]
+              and "(bar, sources, schedule, extensions)" in br_bigrss["brief"]
+              and "(bar, X sources, schedule, extensions)" in br_xw2["brief"]
+              and "my push routine" not in br_xw2["description"]
+              and "my push routine, my Tail Slap route" in br_mw2["description"]
+              and "shared kit and relay." in br_mw2["description"],
+              f"rss_desc={br_bigrss['description']} | mw_desc={br_mw2['description']}")
     finally:
         e.close()

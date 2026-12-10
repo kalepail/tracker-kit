@@ -1,13 +1,13 @@
 ---
 name: tracker-relay
-kit_version: v0.7.0
+kit_version: v0.7.1
 description: >-
-  Deploy, check, repair, wire routes on, or tear down Tail Slap (Worker 0.7.0,
-  kit v0.7.0), the optional Cloudflare Workers relay that rings child bot push
+  Deploy, check, repair, wire routes on, or tear down Tail Slap (Worker 0.7.1,
+  kit v0.7.1), the optional Cloudflare Workers relay that rings child bot push
   routines from fast pollers (RSS, SEC, price) and/or Parallel monitor webhooks
   on the owner's own Cloudflare account.
 ---
-# Tail Slap (kit v0.7.0 / Worker 0.7.0)
+# Tail Slap (kit v0.7.1 / Worker 0.7.1)
 
 Tail Slap runs on the owner's own free Cloudflare account and rings child bots' webhook routines (`Authorization: Bearer <sender key>`) in two modes:
 - **Poller-only mode (`--poller-only`, zero Parallel account needed):** polls `feed`, `sec_edgar`, and Yahoo `price` sources every 10 minutes on `story_<slug>` routes and rings `source.new` doorbells.
@@ -15,7 +15,7 @@ Tail Slap runs on the owner's own free Cloudflare account and rings child bots' 
 
 Glimcastor is the sole operator of Tail Slap. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
 
-## Safety & quota model (v0.7.0)
+## Safety & quota model (v0.7.1)
 - **Pinned account (`push.account_id`):** once deployed, `_setup.json` pins `push.account_id` and `relay.py` refuses any Cloudflare token resolving to a different account (prevents accidentally touching a work/org account).
 - **Minimal public `/health`:** `GET /health` returns only `{ok, version, missing, modes, kv}` with 0 KV `list()` ops and exposes zero monitor IDs, poller names, or schedules.
 - **Authenticated admin diagnostics:** `python3 $RL health` uses `_relay/admin.key` to call `POST /admin/routes {"op": "health"}` against the configured `push.relay_url` origin for full status (`monitors`, `routes`, `stale`, `heartbeats`, `schedules`, `triggers_ready`, `tolerance_s`, `last_forward`, `last_error`). Pass `--rescan` to rebuild KV index keys via prefix scan, or `--public` to probe public `/health`.

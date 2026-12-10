@@ -1,6 +1,6 @@
 ---
 name: tracker-manage
-kit_version: v0.7.0
+kit_version: v0.7.1
 description: >-
   List fleet bots and liveness, pause, resume, edit, eject, retire, or unenroll
   stories, inspect orphans and overdue runs, wind everything down, or report
@@ -8,7 +8,7 @@ description: >-
 ---
 # Manage stories
 
-Kit `v0.7.0`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
+Kit `v0.7.1`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
 Scope: child bots edit only their own story; Glimcastor forwards `host: child` requests via `SendToAgent` and acts directly on `host: parent` stories. Change or retire only the story the owner explicitly names.
 
 ## Inspect & check liveness (no watchdog routines)

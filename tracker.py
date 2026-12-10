@@ -1149,12 +1149,12 @@ def lint_text(slug, c, s, text, explicit_kind=None):
         h = head_of(line); l = line.strip().lower()
         if h in known: section = h; seen_heads.add(h); continue
         if l.startswith("why it matters"): section = "why it matters"; seen_heads.add("why it matters")
-        if section in fact_secs and re.match(r"^[-*] ", l) and i not in block:
+        if (section in fact_secs or section is None) and re.match(r"^[-*] ", l) and i not in block:
             urls = [u.rstrip("/.,") for u in re.findall(r"https?://[^\s)\]>]+", line)]
             if not urls and "(same page)" not in l:
                 problems.append(f"fact without a link: {line.strip()[:80]}")
             elif urls and all(X_URL_RE.match(u) for u in urls) and "(same page)" not in l and not OFFICIAL_X_RE.search(line):
-                problems.append(f"X-only fact in '{section}' (corroborate with an opened web source, or attribute an official account as 'per @handle'): {line.strip()[:80]}")
+                problems.append(f"X-only fact in '{section or 'alert'}' (corroborate with an opened web source, or attribute an official account as 'per @handle'): {line.strip()[:80]}")
         if section == "what changed" and recap:
             for u in re.findall(r"https?://[^\s)\]>]+", line):
                 u2 = u.rstrip("/.,")
@@ -1643,6 +1643,9 @@ def render(name, c):
         watch_scope = f" and its Parallel monitor ({m.get('id') or '(not created yet)'}). I read the web and X,"
         access_line = "kit selfcheck, Parallel auth, one built-in X search"
         push_step = "If Tail Slap is on, register your route and ping it."
+        setup_scope = "my sweep or digest routine, my push routine, my Tail Slap route"
+        built_by_tail = " and relay"
+        sources_label = "X sources"
     else:
         monitor_line = "no Parallel monitor (news comes from the sources below)"
         watch_scope = " (monitor-free). I read only my declared sources,"
@@ -1650,16 +1653,23 @@ def render(name, c):
         if uses_parallel_cli(c): acc.append("Parallel auth")
         if uses_x(c): acc.append("one built-in X search")
         access_line = ", ".join(acc)
-        if relay_sched(c).get("pollers"):
+        has_rp = bool(relay_sched(c).get("pollers"))
+        if has_rp:
             push_step = f"If Tail Slap is on, register your route (`story_{c['slug']}`), ask {parent_agent_name()} to apply pollers (`tracker.py relay {c['slug']} apply`), and ping it."
+            setup_scope = "my sweep or digest routine, my push routine, my Tail Slap route"
+            built_by_tail = " and relay"
         else:
             push_step = "No Tail Slap route needed (this story runs on its scheduled routines)."
+            setup_scope = "my sweep or digest routine"
+            built_by_tail = ""
+        sources_label = "X sources" if uses_x(c) else "sources"
     rk = default_routine_kind(c)
     vals = {"title": c["title"], "slug": c["slug"], "affects": (c.get("affects_you") or "").strip().rstrip("."), "when": when,
             "profile": profile_of(c), "retirement_mode": retirement_mode(c),
             "monitor_id": m.get("id") or ("(none — monitor-free)" if not monitor_enabled(c) else "(not created yet)"),
             "frequency": m.get("frequency") or ("(none)" if not monitor_enabled(c) else "(not set)"),
             "monitor_line": monitor_line, "watch_scope": watch_scope, "access_line": access_line, "push_step": push_step,
+            "setup_scope": setup_scope, "built_by_tail": built_by_tail, "sources_label": sources_label,
             "interest_file": interest_file(c["slug"], c) if c.get("interest_profile") else "(none)",
             "sent_file": sent_log_path(c["slug"], c),
             "read_from": ", ".join(rf_list) or "none",
@@ -2548,8 +2558,8 @@ UA_RE = r"^[A-Za-z0-9 ._-]+ [^\s@()]+@[^\s@()]+\.[A-Za-z]{2,}$"   # SEC wants 'N
 EVERY_RE = r"^[1-9][0-9]{0,3}[mhdw]$"
 SOURCE_TYPES = {
     "url": {"req": ["url"], "opt": ["pattern"], "doc": "fetch a page, diff it (or pull items with a regex `pattern`)"},
-    "rss": {"req": [], "opt": ["url", "urls", "match", "exclude", "source_match"],
-            "doc": "RSS or Atom feed(s): `url` or `urls` (up to 20, e.g. news-search feeds); regexes: `match` keeps titles, `exclude` drops titles, `source_match` keeps outlets (items with no outlet pass)"},
+    "rss": {"req": [], "opt": ["url", "urls", "match", "exclude", "source_match", "max_bytes"],
+            "doc": "RSS or Atom feed(s): `url` or `urls` (up to 20, e.g. news-search feeds); case-insensitive Python regexes: `match` keeps titles, `exclude` drops titles, `source_match` keeps outlets (items with no outlet pass); optional `max_bytes` (default 15 MB, max 25 MB)"},
     "sec_edgar": {"req": ["cik"], "opt": ["forms", "user_agent"], "doc": "SEC EDGAR filings for a CIK; needs a User-Agent with an email"},
     "command": {"req": ["command"], "opt": ["timeout", "env_allow"], "doc": "a command whose JSON stdout is a list of items {id, title, url, date, content}; runs with scrubbed env ({kit}, {story}, {scripts})"},
     "x_search": {"req": ["query"], "opt": ["min_likes", "max_results", "keep"], "doc": "the bot runs an X search (read-only), filters it, records items"},
@@ -2583,6 +2593,7 @@ EXT_SCHEMA = {
             "url": {"type": "string", "pattern": r"^(https?|file)://"}, "pattern": {"type": "string", "maxLength": 300}, "match": {"type": "string", "maxLength": 2000},
             "urls": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "pattern": r"^(https?|file)://"}},
             "exclude": {"type": "string", "maxLength": 2000}, "source_match": {"type": "string", "maxLength": 2000},
+            "max_bytes": {"type": "integer", "minimum": 100000, "maximum": 25000000},
             "rules": {"type": "array", "minItems": 1, "maxItems": 8, "items": RULE_SCHEMA},
             "max_age_min": {"type": "integer", "minimum": 10, "maximum": 2880}, "max_cands": {"type": "integer", "minimum": 1, "maximum": 30},
             "urgent_likes": {"type": "integer", "minimum": 0}, "stale_min": {"type": "integer", "minimum": 30, "maximum": 10080},
@@ -2919,13 +2930,31 @@ def src_due(c, src, ss, t):
 
 def sha(v): import hashlib; return hashlib.sha256(str(v).encode()).hexdigest()
 
-def fetch_text(url, headers=None, limit=2_000_000, timeout=25):
-    import urllib.request
+def fetch_text(url, headers=None, limit=2_000_000, timeout=25, strict_limit=False):
+    import urllib.request, zlib
     if url.startswith("file://"):
         if not os.environ.get("TRACKER_ALLOW_FILE_URLS"): raise ValueError("file:// urls are only for tests (TRACKER_ALLOW_FILE_URLS)")
     elif not url.startswith(("https://", "http://")): raise ValueError("only http(s) urls")
-    req = urllib.request.Request(url, headers={"User-Agent": f"tracker-kit/{kit_version()} (+https://github.com/kalepail/tracker-kit)", **(headers or {})})
-    with urllib.request.urlopen(req, timeout=timeout) as r: data = r.read(limit + 1)
+    hdrs = {"User-Agent": f"tracker-kit/{kit_version()} (+https://github.com/kalepail/tracker-kit)", "Accept-Encoding": "gzip"}
+    if headers: hdrs.update(headers)
+    req = urllib.request.Request(url, headers=hdrs)
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        enc = (r.headers.get("Content-Encoding") or "").lower() if getattr(r, "headers", None) else ""
+        if "gzip" in enc:
+            dec = zlib.decompressobj(16 + zlib.MAX_WBITS); chunks = []; total = 0
+            while total <= limit:
+                blk = r.read(65536)
+                if not blk: break
+                part = dec.decompress(blk, limit + 1 - total)
+                chunks.append(part); total += len(part)
+                if dec.unconsumed_tail: total = limit + 1; break
+            if total <= limit:
+                tail = dec.flush(limit + 1 - total); chunks.append(tail); total += len(tail)
+            data = b"".join(chunks)
+        else:
+            data = r.read(limit + 1)
+    if strict_limit and len(data) > limit:
+        raise ValueError(f"response exceeds {limit} byte limit (set max_bytes up to 25000000 or use a narrower feed)")
     return data[:limit].decode("utf-8", "replace")
 
 def strip_html(s):
@@ -2955,8 +2984,9 @@ def items_url(slug, src, dry=False):
 
 def items_rss(src):
     urls = src.get("urls") or [src["url"]]; items, errs = [], []
+    lim = int(src.get("max_bytes") or 15_000_000)
     for u in urls:
-        try: items += items_feed(u)
+        try: items += items_feed(u, limit=lim)
         except Exception as ex: errs.append(f"{u[:80]}: {ex.__class__.__name__}: {ex}"[:200])
     if errs and len(errs) == len(urls): raise ValueError("; ".join(errs[:3]))
     m, x, sm = src.get("match"), src.get("exclude"), src.get("source_match")
@@ -2983,9 +3013,9 @@ def canon_url(u):
     kept = [(k, v) for k, v in q if not k.lower().startswith("utm_") and k.lower() not in TRACKING_PARAMS]
     return urllib.parse.urlunsplit((sp.scheme.lower(), sp.netloc.lower(), sp.path, urllib.parse.urlencode(kept), ""))
 
-def items_feed(url):
+def items_feed(url, limit=15_000_000):
     import xml.etree.ElementTree as ET
-    root = ET.fromstring(fetch_text(url).encode()); A = "{http://www.w3.org/2005/Atom}"; items = []
+    root = ET.fromstring(fetch_text(url, limit=limit, strict_limit=True).encode()); A = "{http://www.w3.org/2005/Atom}"; items = []
     def outlet(el):
         for ch in el:
             if ch.tag.split("}")[-1].lower() in ("source", "news:source") and (ch.text or "").strip(): return ch.text.strip()

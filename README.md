@@ -17,11 +17,11 @@ The owl picks up faint signals; the beaver shapes the flow: the dam is catch-up,
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v0.7.0/install.sh -o /tmp/tracker-kit-install.sh \
-  && bash /tmp/tracker-kit-install.sh v0.7.0 /workspace/trackers/kit
+curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v0.7.1/install.sh -o /tmp/tracker-kit-install.sh \
+  && bash /tmp/tracker-kit-install.sh v0.7.1 /workspace/trackers/kit
 ```
 
-This installs the pinned release `v0.7.0` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
+This installs the pinned release `v0.7.1` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
 default (`TRACKER_KIT_ALLOW_BRANCH=1` is dev-only), supports optional `TRACKER_KIT_SHA256=<sha256>` tarball pinning,
 checks every file (including `CHARTER.md` and `skills/tracker-*.md`) against `SHA256SUMS`, keeps any previous copy as
 `kit.prev-<timestamp>`, and runs the offline self-check on the new copy before swapping it in (a failed check leaves
@@ -33,7 +33,13 @@ interest profiles, and bot-owned scripts live outside it (`_setup.json`, `_relay
 `<slug>/scripts/` under `/workspace/trackers/`), so an upgrade never touches them. Every bot on the box shares one kit,
 so upgrade once.
 
-Relay version: `RELAY_VERSION` is `0.7.0` (adds explicit `--poller-only` mode so RSS/SEC/Yahoo push pollers work with zero Parallel secrets, plus up-front `x_profiles` API-key validation). Existing `0.6.1` Workers stay 100% compatible with zero forced redeploy; redeploy (`python3 relay/relay.py deploy`, or `--poller-only`) only when upgrading from pre-`0.6.1` or enabling poller-only mode without Parallel. Routes, secrets, mode, and heartbeats carry over automatically.
+Relay version: `RELAY_VERSION` is `0.7.1` (adds explicit `--poller-only` mode so RSS/SEC/Yahoo push pollers work with zero Parallel secrets, plus up-front `x_profiles` API-key validation). Existing `0.6.1` Workers stay 100% compatible with zero forced redeploy; redeploy (`python3 relay/relay.py deploy`, or `--poller-only`) only when upgrading from pre-`0.6.1` or enabling poller-only mode without Parallel. Routes, secrets, mode, and heartbeats carry over automatically.
+
+## v0.7.1: Live E2E hardening
+
+- **Watch alert lint enforcement:** fact-bullet sourcing (`fact without a link` / `X-only fact`) now applies to Watch alert bullets even when a draft omits the `what changed` header.
+- **Large & gzipped RSS feeds:** `fetch_text` negotiates `Accept-Encoding: gzip` (with bounded decompression), raises the default RSS/Atom feed cap from 2 MB to 15 MB (configurable via `max_bytes` up to 25 MB), and reports a clear size error instead of a mid-tag XML parse error.
+- **Cleaner monitor-free Watch templates & intake:** monitor-free Watch descriptions omit phantom push/Tail Slap prose, non-X briefs say `(bar, sources, schedule, extensions)`, and `tracker-intake.md` documents `x_search` JSON, `keep` precedence, `push_off` sweep cadence, quiet-hours hold behavior, and a 5-X-read intake budget.
 
 ## v0.7.0: Zero-key Watchers & optional Parallel
 
