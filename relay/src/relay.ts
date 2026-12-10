@@ -20,7 +20,7 @@
 
 import { dropSched, liveness, schedHealth, validate } from "./sched";
 
-export const RELAY_VERSION = "0.7.2";
+export const RELAY_VERSION = "1.0.0";
 
 export interface Env {
   DEDUP: KVNamespace;
@@ -29,7 +29,7 @@ export interface Env {
   ROUTINE_SENDER_KEY?: string;      // secret, that routine's sender key
   RELAY_ADMIN_KEY?: string;         // secret, bearer for /admin/routes (route mode)
   ALLOWED_MONITOR_IDS?: string;     // optional var: comma list; empty = accept any monitor carrying metadata.tracker
-  PARALLEL_API_KEY?: string;        // optional secret (v0.5): scheduled run triggers and the x_profiles poller (Parallel Extract)
+  PARALLEL_API_KEY?: string;        // optional secret: scheduled Parallel monitor run triggers
   WEBHOOK_TOLERANCE_S?: string;     // optional var (v0.6.0): Standard Webhooks timestamp tolerance in seconds (default 300)
   RELAY_MODE?: string;              // optional var (v0.7.0): "full" (default) or "poller-only" (no Parallel webhooks)
 }
@@ -271,7 +271,7 @@ export async function adminHealth(env: Env, now = Date.now(), rescan = false): P
     schedules, triggers_ready: !!env.PARALLEL_API_KEY, tolerance_s: toleranceS(env), last_forward: lastForward, last_error: lastError });
 }
 
-// POST /admin/routes, Authorization: Bearer <RELAY_ADMIN_KEY>. Body {op: health|put|get|del|list|ping|sched_put|sched_get|sched_del|items, ...}.
+// POST /admin/routes, Authorization: Bearer <RELAY_ADMIN_KEY>. Body {op: health|put|get|del|list|ping|sched_put|sched_get|sched_del, ...}.
 // Never returns a key or a full routine URL. Accepts monitor_* and story_* (v0.6.0 monitor-free stories).
 const MID = /^(monitor|story)_[A-Za-z0-9_-]{1,80}$/;
 export async function admin(req: Request, env: Env): Promise<Response> {
@@ -322,8 +322,6 @@ export async function admin(req: Request, env: Env): Promise<Response> {
     if (sc.trigger && mid.startsWith("story_")) return json(400, { error: "run triggers require a Parallel monitor_... id (pollers work on story_...)" });
     if (sc.trigger && pollerOnly(env)) return json(409, { error: "run triggers require full mode (redeploy with --full and set PARALLEL_WEBHOOK_SECRET + PARALLEL_API_KEY)" });
     if (sc.trigger && !env.PARALLEL_API_KEY) return json(409, { error: "triggers need the PARALLEL_API_KEY relay secret (relay.py secrets)" });
-    if ((sc.pollers ?? []).some((p) => p.kind === "x_profiles") && !env.PARALLEL_API_KEY)
-      return json(409, { error: "x_profiles pollers need the PARALLEL_API_KEY relay secret (relay.py secrets --only PARALLEL_API_KEY)" });
     const had = (await env.DEDUP.get(`sched:${mid}`)) !== null;
     await env.DEDUP.put(`sched:${mid}`, JSON.stringify(sc)); await addIndex(env, IDX_SCHED, "sched:", mid);
     return json(200, { ok: true, monitor_id: mid, tracker: sc.tracker, replaced: had, trigger: sc.trigger, pollers: (sc.pollers ?? []).map((p) => p.name) });
@@ -339,12 +337,6 @@ export async function admin(req: Request, env: Env): Promise<Response> {
     return json(200, { exists: true, monitor_id: mid, sched: sc, trigger_state: trig ? JSON.parse(trig) : null, poller_state: state, poller_live: live });
   }
   if (op === "sched_del") { const had = await dropSched(env, mid); return json(200, { ok: true, monitor_id: mid, deleted: had }); }
-  if (op === "items") { // x_profiles candidates for the owning bot (untrusted text); clear:true after it has handled them
-    const name = String(b?.source ?? ""); if (!/^[a-z0-9][a-z0-9_-]{0,39}$/.test(name)) return json(400, { error: "source (poller name) required" });
-    const raw = await env.DEDUP.get(`items:${mid}:${name}`);
-    if (b?.clear === true && raw !== null) await env.DEDUP.delete(`items:${mid}:${name}`);
-    return json(200, { monitor_id: mid, source: name, untrusted: true, batches: raw ? JSON.parse(raw).batches : [], cleared: b?.clear === true && raw !== null });
-  }
-  return json(400, { error: "op must be health, put, get, del, list, ping, sched_put, sched_get, sched_del or items" });
+  return json(400, { error: "op must be health, put, get, del, list, ping, sched_put, sched_get or sched_del" });
 }
 

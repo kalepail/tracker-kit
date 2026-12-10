@@ -9,8 +9,8 @@ usage: relay.py <command> [options]
                              copy the relay into the deploy dir, npm install, run tests, ensure KV, write
                              wrangler.jsonc, wrangler deploy; prints {"url": ...}
   secrets [--name N] [--routine-id ID] [--routine-url URL] [--only NAME]
-                             put PARALLEL_WEBHOOK_SECRET (required), PARALLEL_API_KEY (when set: v0.5 run triggers and the
-                             x_profiles poller) and, when given, the default route
+                             put PARALLEL_WEBHOOK_SECRET (full mode), optional PARALLEL_API_KEY (scheduled
+                             monitor run triggers) and, when given, the default route
                              ROUTINE_WEBHOOK_URL + ROUTINE_SENDER_KEY into the Worker via stdin; prints names only.
                              With --routine-id the sender key is read from $ROUTINE_WEBHOOK_SECRET_<id>. Without a default
                              route, run admin-key first (route mode).
@@ -30,11 +30,9 @@ usage: relay.py <command> [options]
                              (--tries 3) and the Worker waits up to 20s for a cold routine. Relay URL default:
                              push.relay_url in _setup.json.
   sched put|get|rm MONITOR_ID [--file F|-] [--relay URL]
-                             v0.5: a monitor's run trigger and push pollers in Tail Slap (admin key; no Cloudflare token).
+                             per-story Tail Slap schedule: Parallel run triggers and push pollers (feed, url, json) via admin key.
                              put reads the JSON schedule {tracker, trigger, pollers} from --file (or stdin). The kit builds
                              it from tracker.json: `tracker.py relay SLUG apply`.
-  items MONITOR_ID --source NAME [--clear] [--relay URL]
-                             x_profiles candidates the relay stored for this monitor (untrusted post text), then clear
   old-worker show|pause|resume NAME [--backup F] [--yes]
                              a pre-kit per-story Worker's cron schedule (API token). pause = PUT schedules [] after saving
                              them to --backup (default $TRACKERS_DIR/_relay/old-workers/NAME.schedules.json); resume puts
@@ -407,7 +405,7 @@ def cmd_secrets(a):
                 (". Or route mode: run `relay.py admin-key` first; each story bot then adds its own route." if not pair else ""))
         if not pair:
             return out({"ok": True, "set": [], "default_route": False, "mode": "poller-only",
-                        "note": "poller-only relay needs no Parallel secrets; ready for feed/sec_edgar/price pollers"})
+                        "note": "poller-only relay needs no Parallel secrets; ready for feed/url/json pollers"})
         aid = account_id(); done = []
         for k in pair:
             wr(["secret", "put", k, "--name", a.name], stdin=os.environ[k])
@@ -540,10 +538,6 @@ def cmd_sched(a):
         code, b = admin_call(url, {"op": {"get": "sched_get", "rm": "sched_del"}[a.op], "monitor_id": a.monitor_id})
     out({"status": code, **b}); sys.exit(0 if code == 200 else 1)
 
-def cmd_items(a):
-    code, b = admin_call(relay_url(a.relay), {"op": "items", "monitor_id": a.monitor_id, "source": a.source, "clear": bool(a.clear)})
-    out({"status": code, **b}); sys.exit(0 if code == 200 else 1)
-
 def read_backup(path):
     """Cron list from a pause backup: the kit's {"crons": [...]} or a saved Cloudflare GET .../schedules response."""
     try:
@@ -661,10 +655,9 @@ def main():
     sp = ap.add_subparsers(dest="cmd", required=True)
     sp.add_parser("doctor").set_defaults(f=cmd_doctor)
     s = sp.add_parser("subdomain"); s.add_argument("name"); s.set_defaults(f=cmd_subdomain)
-    d = sp.add_parser("deploy"); d.add_argument("--name"); d.add_argument("--skip-install", action="store_true"); d.add_argument("--poller-only", action="store_true", help="deploy without Parallel webhook ingress (RSS/SEC/price pollers only)"); d.add_argument("--full", action="store_true", help="deploy in full mode (Parallel webhooks + pollers)"); d.set_defaults(f=cmd_deploy)
+    d = sp.add_parser("deploy"); d.add_argument("--name"); d.add_argument("--skip-install", action="store_true"); d.add_argument("--poller-only", action="store_true", help="deploy without Parallel webhook ingress (feed/url/json pollers only)"); d.add_argument("--full", action="store_true", help="deploy in full mode (Parallel webhooks + pollers)"); d.set_defaults(f=cmd_deploy)
     x = sp.add_parser("secrets"); x.add_argument("--name"); x.add_argument("--routine-id"); x.add_argument("--routine-url"); x.add_argument("--only"); x.set_defaults(f=cmd_secrets)
     sc = sp.add_parser("sched"); sc.add_argument("op", choices=["put", "get", "rm"]); sc.add_argument("monitor_id"); sc.add_argument("--file"); sc.add_argument("--relay"); sc.set_defaults(f=cmd_sched)
-    it = sp.add_parser("items"); it.add_argument("monitor_id"); it.add_argument("--source", required=True); it.add_argument("--clear", action="store_true"); it.add_argument("--relay"); it.set_defaults(f=cmd_items)
     ow = sp.add_parser("old-worker"); ow.add_argument("op", choices=["show", "pause", "resume"]); ow.add_argument("name"); ow.add_argument("--backup"); ow.add_argument("--yes", action="store_true"); ow.set_defaults(f=cmd_old_worker)
     h = sp.add_parser("health"); h.add_argument("url", nargs="?", help="default: push.relay_url in _setup.json"); h.add_argument("--wait", type=int, default=0, help="poll up to N seconds for ok"); h.add_argument("--public", action="store_true", help="hit minimal public GET /health instead of authenticated admin health"); h.add_argument("--rescan", action="store_true", help="rebuild KV index keys via prefix scan during authenticated admin health"); h.set_defaults(f=cmd_health)
     p = sp.add_parser("probe"); p.add_argument("url"); p.set_defaults(f=cmd_probe)

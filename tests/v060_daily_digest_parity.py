@@ -102,7 +102,7 @@ def run(check, Env, TK):
         check("Daily Digest adopts monitor-free with zero Parallel CLI calls and profile-accurate enroll_brief",
               code == 0 and d["monitor_enabled"] is False and d["profile"] == "reading-list" and d["retirement"] == "unenroll"
               and not cli_calls() and "{{" not in d["enroll_brief"] and "Daily Digest" in d["enroll_brief"]
-              and "markdown link and a short personal relevance note" in d["enroll_brief"]
+              and "every report must cite source links" in d["enroll_brief"]
               and "opened this run" not in d["enroll_brief"]
               and "every run" in d["enroll_brief"] and "every sweep" not in d["enroll_brief"]
               and "keeping `--strict`" in d["enroll_brief"], d)
@@ -153,17 +153,21 @@ def run(check, Env, TK):
         check("v0.6.1 P1-10: reading-list lint accepts numbered (1.) and bullet (•) items",
               code == 0 and d["ok"] is True and d["items"] == 2, d)
 
-        # Third-party headline containing BANNED or HARD_LINT words passes, while commentary slop/hard-floor fails (Fable P1-2)
+        # Third-party headline containing BANNED or HARD_LINT words passes, while commentary hard-floor blocks and commentary slop warns (or blocks with slop pack)
         hl_ok = _w(os.path.join(e.dir, "dd-hl.md"),
                    "- [Major Buy Now, Pay Later volume doubles in Q4](https://example.com/sq) — fintech trend relevant to payments work\n"
                    "- [Why I sold my shares before earnings](https://example.com/sq2) — postmortem on corporate governance\n")
-        hl_bad = _w(os.path.join(e.dir, "dd-hl-bad.md"), "- [SQLite write speedups](https://example.com/sq) — this is a major game-changer for your stack\n")
-        check("v0.6.1 P1-2: reading-list lint allows third-party headline words (slop & hard-floor) while catching commentary violations",
-              R("lint", "daily-digest", hl_ok)[0] == 0 and R("lint", "daily-digest", hl_bad)[0] == 3)
+        hl_warn = _w(os.path.join(e.dir, "dd-hl-warn.md"), "- [SQLite write speedups](https://example.com/sq) — this is a major game-changer for your stack\n")
+        hl_hard = _w(os.path.join(e.dir, "dd-hl-hard.md"), "- [SQLite write speedups](https://example.com/sq) — you should buy now before close\n")
+        c_ok, d_ok, *_ = R("lint", "daily-digest", hl_ok)
+        c_w, d_w, *_ = R("lint", "daily-digest", hl_warn)
+        c_h, d_h, *_ = R("lint", "daily-digest", hl_hard)
+        check("v1.0.0 reading-list lint: allows third-party headline words, emits advisory warnings on commentary slop, blocks commentary hard-floor",
+              c_ok == 0 and not d_ok.get("warnings") and c_w == 0 and bool(d_w.get("warnings")) and c_h == 3, (d_ok, d_w, d_h))
 
         bad_cases = [
             ("missing link", "- just a bullet with no url at all here\n", "markdown link"),
-            ("missing why (<2 words)", "- [good title](https://example.com/a) — neat\n", "personal note"),
+            ("missing note (<2 words)", "- [good title](https://example.com/a) — neat\n", "short note"),
             ("framing chatter", "Good morning! Here is today's digest:\n- [good title](https://example.com/a) — connects to your zk work\n", "framing"),
             ("unlinked prose (P1-11)", "Here is a random unsourced paragraph of claims without any bullet.\n- [good title](https://example.com/a) — connects to your zk work\n", "unlinked prose"),
             ("empty draft", "\n", "too few items"),

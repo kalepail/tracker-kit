@@ -12,11 +12,11 @@ KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TK = os.path.join(KIT, "tracker.py")
 FILES = ["tracker.py", "xfilter.py", "sign_probe.py", "install.sh", "VERSION", "CHARTER.md", "relay/relay.py", "relay/src/index.ts", "relay/src/relay.ts", "relay/test/run.mjs",
          "relay/package.json", "relay/wrangler.jsonc.example", "templates/child-description.md", "templates/child-brief.md", "templates/adopt-brief.md", "templates/enroll-brief.md",
-         "relay/src/sched.ts", "relay/src/xpoll.ts", "relay/test/sched.mjs", "templates/cutover-brief.md",
+         "relay/src/sched.ts", "relay/test/sched.mjs", "templates/cutover-brief.md",
          "skills/tracker-onboarding.md", "skills/tracker-intake.md", "skills/tracker-child.md", "skills/tracker-run.md", "skills/tracker-report.md",
          "skills/tracker-customize.md", "skills/tracker-manage.md", "skills/tracker-kit.md", "skills/tracker-relay.md",
          "tests/v051_tests.py", "tests/v052_tests.py", "tests/v053_tests.py", "tests/v054_tests.py", "tests/v055_tests.py",
-         "tests/v060_tests.py", "tests/v060_daily_digest_parity.py", "tests/v070_tests.py", "sources/farside_btc.py", "sources/testdata_farside_btc.html"]
+         "tests/v060_tests.py", "tests/v060_daily_digest_parity.py", "tests/v070_tests.py", "tests/v100_tests.py"]
 results = []
 SECRET_NAMES = ["PARALLEL_WEBHOOK_SECRET", "ROUTINE_WEBHOOK_URL", "ROUTINE_SENDER_KEY"]
 
@@ -229,7 +229,8 @@ def full():
         code, d, *_ = e.run("lint", "widgets", good); check("lint passes a clean report", code == 0 and d["ok"], d)
         code, d, *_ = e.run("lint", "widgets", bad)
         probs = " ".join(d["problems"]) if d else ""
-        check("lint fails slop, unlinked fact, unopened link, missing why", code == 3 and all(k in probs for k in ["slop", "without a link", "not opened", "why it matters"]), probs)
+        warns = " ".join(d.get("warnings") or []) if d else ""
+        check("lint fails unlinked fact, unopened link, missing why and warns on advisory slop", code == 3 and all(k in probs for k in ["without a link", "not opened", "why it matters"]) and "major" in warns, (probs, warns))
         # reports + due
         code, d, *_ = e.run("report", "digest", good); check("report archived", code == 0 and os.path.exists(d["path"]))
         code, d, *_ = e.run("due"); check("due excludes a just-reported digest", "digest" not in d["due"])
@@ -308,6 +309,7 @@ def full():
     import v060_tests; v060_tests.run(check, Env, TK)
     import v060_daily_digest_parity; v060_daily_digest_parity.run(check, Env, TK)
     import v070_tests; v070_tests.run(check, Env, TK)
+    import v100_tests; v100_tests.run(check, Env, TK)
     relay_cli()
     install_test()
 

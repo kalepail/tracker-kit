@@ -1,41 +1,42 @@
-// Tail Slap schedules (v0.5): per-monitor run triggers and push pollers, run by the */10 cron.
-//   sched:<monitor_id> = { tracker, trigger?: {hours, days?, tz?, minute?}, pollers?: [...] }   (admin ops sched_put|sched_get|sched_del)
-// - trigger: POST /v1/monitors/{id}/trigger once per listed local hour (state trig:<mid>). This is how a 30d-frequency monitor gets
-//   hourly-style runs at per-run cost only in the hours that matter (the old per-story Workers did the same).
+// Tail Slap schedules: per-story run triggers and generic push pollers, run by the */10 cron.
+//   sched:<route_id> = { tracker, trigger?: {hours, days?, tz?, minute?}, pollers?: [...] }   (admin ops sched_put|sched_get|sched_del)
+// - trigger: POST /v1/monitors/{id}/trigger once per listed local hour (state trig:<mid>).
 //   A triggered run that never answers (no webhook within 2h) or a failed trigger rings relay.stale once.
-// - pollers (cheap pre-filters, never content): feed (RSS/Atom title match), sec_edgar (new filings), price (Yahoo chart move vs the
-//   last ring), x_profiles (vendored xpoll: X profile pages via Parallel Extract). On news they ring the route with
-//   {type: "source.new", source: <poller name>, count}; the bot fetches and verifies the items itself (kit `source run`, or
-//   `relay.py items` for x_profiles). No route yet: nothing rings, the count waits in KV (`pending`) and the next ring carries it.
+// - pollers (cheap pre-filters, never content): feed (RSS/Atom/RDF), url (page diff or regex pattern),
+//   json (JSON API list or numeric value_path/threshold_pct). On change they ring the route with
+//   {type: "source.new", source: <poller name>, kind, count}; the bot fetches and verifies items itself (`source run`).
+//   No route yet: nothing rings, the count waits in KV (`pending`) and the next ring carries it.
 // KV writes happen only on change (free plan: 1000 writes/day).
 import { type Env, IDX_SCHED, RELAY_VERSION, delIndex, forward, pollerOnly, readIndex, setLastError, target } from "./relay";
-import { runXPoll, type Rule } from "./xpoll";
 
-export type Kind = "feed" | "sec_edgar" | "price" | "x_profiles";
+export type Kind = "feed" | "url" | "json";
 export interface Trigger { hours: string; days?: string; tz?: string; minute?: number }
 export interface Poller {
   name: string; kind: Kind; every_min?: number; min_gap_min?: number; hours?: string; days?: string; tz?: string;
-  urls?: string[]; match?: string; exclude?: string; source_match?: string;            // feed (source_match: outlet allowlist; items with no outlet pass)
-  cik?: string; forms?: string[]; user_agent?: string;                                   // sec_edgar
-  symbol?: string; threshold_pct?: number;                                               // price
-  rules?: Rule[]; max_age_min?: number; max_cands?: number; urgent_likes?: number; stale_min?: number; // x_profiles
+  urls?: string[]; match?: string; exclude?: string; source_match?: string;            // feed
+  url?: string; pattern?: string;                                                        // url (and json url)
+  items_path?: string; id_field?: string; title_field?: string;                          // json list
+  value_path?: string; ref_path?: string; threshold_pct?: number;                        // json numeric threshold
+  headers?: Record<string, string>;                                                      // json non-secret headers
 }
 export interface Sched { tracker: string; trigger?: Trigger | null; pollers?: Poller[]; at?: string }
 interface Trig { slot: string; at: string; ok: boolean; err?: string }
-interface PState { seen?: string[]; fseen?: string[]; ref?: number; last_ring?: number; pending?: number; err?: string | null; err_at?: string; last_price?: number;
-  last_poll?: number; last_ok?: number }   // v0.5.2 liveness (ms): saved with any real change, else at most once per LIVE_MIN
+interface PState { seen?: string[]; fseen?: string[]; ref?: number; last_ring?: number; pending?: number; err?: string | null; err_at?: string;
+  last_poll?: number; last_ok?: number }   // liveness (ms): saved with any real change, else at most once per LIVE_MIN
 
 export const TICK_MIN = 10;
 const TRIGGER_STALE_H = 2;
 const LIVE_MIN = 60;   // liveness-only KV writes per poller: at most one an hour (free plan: 1000 writes/day)
 const UA = `Mozilla/5.0 (compatible; tail-slap/${RELAY_VERSION})`;
-const KINDS = new Set<Kind>(["feed", "sec_edgar", "price", "x_profiles"]);
+const KINDS = new Set<Kind>(["feed", "url", "json"]);
+const BLOCKED_HDRS = new Set(["authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token"]);
+const isBlockedHeader = (k: string) => { const l = k.trim().toLowerCase(); return BLOCKED_HDRS.has(l) || /^(x-auth-|x-secret-|x-token-|x-api-key)/.test(l); };
 const NAME = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const DAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
 // ---------- time ----------
 const fmts = new Map<string, Intl.DateTimeFormat>();
-export function local(ms: number, tz = "America/New_York") {
+export function local(ms: number, tz = "UTC") {
   let f = fmts.get(tz);
   if (!f) { f = new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", weekday: "short" }); fmts.set(tz, f); }
   const p: Record<string, string> = {}; for (const x of f.formatToParts(new Date(ms))) p[x.type] = x.value;
@@ -77,7 +78,7 @@ export function validate(s: any): Sched {
   const tracker = String(s.tracker ?? ""); if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(tracker)) throw new Error("tracker (slug) required");
   let trigger: Trigger | null = null;
   if (s.trigger) {
-    const t = s.trigger; parseHours(t.hours); parseDays(t.days); local(0, t.tz ?? "America/New_York");
+    const t = s.trigger; parseHours(t.hours); parseDays(t.days); local(0, t.tz ?? "UTC");
     const minute = t.minute === undefined ? 0 : Number(t.minute);
     if (!Number.isInteger(minute) || minute < 0 || minute > 59) throw new Error("trigger.minute 0-59");
     trigger = { hours: String(t.hours), days: t.days ? String(t.days) : undefined, tz: t.tz ? String(t.tz) : undefined, minute };
@@ -88,7 +89,7 @@ export function validate(s: any): Sched {
   for (const p of raw) {
     if (!NAME.test(String(p?.name ?? ""))) throw new Error("poller name: lowercase a-z0-9_-");
     if (names.has(p.name)) throw new Error(`duplicate poller ${p.name}`); names.add(p.name);
-    if (!KINDS.has(p.kind)) throw new Error(`poller ${p.name}: kind must be feed, sec_edgar, price or x_profiles`);
+    if (!KINDS.has(p.kind)) throw new Error(`poller ${p.name}: kind must be feed, url or json`);
     const every = Number(p.every_min ?? TICK_MIN); if (!(every >= TICK_MIN && every <= 1440)) throw new Error(`poller ${p.name}: every_min ${TICK_MIN}-1440`);
     if (p.min_gap_min !== undefined && !(Number(p.min_gap_min) >= 0)) throw new Error(`poller ${p.name}: min_gap_min >= 0`);
     if (p.hours) parseHours(p.hours); parseDays(p.days); if (p.tz) local(0, p.tz);
@@ -97,12 +98,22 @@ export function validate(s: any): Sched {
       for (const u of p.urls) if (new URL(u).protocol !== "https:") throw new Error(`poller ${p.name}: https urls only`);
       for (const k of ["match", "exclude", "source_match"]) if (p[k]) new RegExp(p[k], "i");
     }
-    if (p.kind === "sec_edgar" && (!/^\d{1,10}$/.test(String(p.cik ?? "")) || !/\S+@\S+/.test(String(p.user_agent ?? ""))))
-      throw new Error(`poller ${p.name}: cik and user_agent ("Name email@x") required (SEC fair-access rule)`);
-    if (p.kind === "price" && (!/^[A-Z0-9.^=-]{1,15}$/.test(String(p.symbol ?? "")) || !(Number(p.threshold_pct) > 0)))
-      throw new Error(`poller ${p.name}: symbol and threshold_pct > 0 required`);
-    if (p.kind === "x_profiles" && (!Array.isArray(p.rules) || !p.rules.length || p.rules.some((r: any) => !Array.isArray(r?.h) || !r.h.length)))
-      throw new Error(`poller ${p.name}: rules [{h:[handles], kw, keep, always, urgent, minLikes, every}] required`);
+    if (p.kind === "url") {
+      if (!p.url || new URL(p.url).protocol !== "https:") throw new Error(`poller ${p.name}: https url required`);
+      if (p.pattern) new RegExp(p.pattern);
+    }
+    if (p.kind === "json") {
+      if (!p.url || new URL(p.url).protocol !== "https:") throw new Error(`poller ${p.name}: https url required`);
+      if (Boolean(p.value_path) !== (p.threshold_pct !== undefined)) throw new Error(`poller ${p.name}: value_path and threshold_pct must be set together`);
+      if (p.threshold_pct !== undefined && !(Number(p.threshold_pct) > 0 && Number(p.threshold_pct) <= 1000)) throw new Error(`poller ${p.name}: threshold_pct > 0 and <= 1000 required`);
+      for (const k of ["match", "exclude"]) if (p[k]) new RegExp(p[k], "i");
+      if (p.headers !== undefined) {
+        if (!p.headers || typeof p.headers !== "object" || Array.isArray(p.headers)) throw new Error(`poller ${p.name}: headers must be an object`);
+        for (const [hk, hv] of Object.entries(p.headers)) {
+          if (typeof hv !== "string" || isBlockedHeader(hk)) throw new Error(`poller ${p.name}: disallowed header ${hk}`);
+        }
+      }
+    }
     pollers.push({ ...p, every_min: every });
   }
   if (!trigger && !pollers.length) throw new Error("nothing to schedule: give a trigger or pollers");
@@ -123,16 +134,10 @@ export async function dropSched(env: Env, mid: string): Promise<boolean> {
   if (sc?.pollers?.length) {
     for (const p of sc.pollers) {
       await env.DEDUP.delete(`poll:${mid}:${p.name}`);
-      await env.DEDUP.delete(`items:${mid}:${p.name}`);
-      if (p.kind === "x_profiles") {
-        const page = await env.DEDUP.list({ prefix: `xp:${mid}:${p.name}:` });
-        for (const k of page.keys) await env.DEDUP.delete(k.name);
-      }
     }
   } else {
-    for (const pre of [`poll:${mid}:`, `items:${mid}:`, `xp:${mid}:`]) {
-      const page = await env.DEDUP.list({ prefix: pre }); for (const k of page.keys) await env.DEDUP.delete(k.name);
-    }
+    const page = await env.DEDUP.list({ prefix: `poll:${mid}:` });
+    for (const k of page.keys) await env.DEDUP.delete(k.name);
   }
   await env.DEDUP.delete(`sched:${mid}`); await env.DEDUP.delete(`trig:${mid}`);
   await delIndex(env, IDX_SCHED, mid);
@@ -229,11 +234,15 @@ export function feedItems(xml: string): { id: string; title: string; source: str
   }
   return out;
 }
-async function getText(url: string, ua = UA): Promise<string> {
+async function getText(url: string, extraHeaders?: Record<string, string>): Promise<string> {
+  const headers: Record<string, string> = { "user-agent": UA, accept: "*/*" };
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) if (!isBlockedHeader(k)) headers[k] = v;
+  }
   for (let attempt = 0; ; attempt++) {
     let r: Response | undefined, err: unknown;
     try {
-      r = await fetch(url, { headers: { "user-agent": ua, accept: "*/*" }, signal: AbortSignal.timeout(12000) });
+      r = await fetch(url, { headers, signal: AbortSignal.timeout(12000) });
       if (r.ok) return await r.text();
     } catch (e) {
       err = e;
@@ -268,27 +277,88 @@ async function pollFeed(p: Poller, st: PState): Promise<{ n: number; seen: strin
   const keepOld = Math.max(0, cap - curKeys.length);
   return { n, seen: [...(keepOld ? oldOnly.slice(-keepOld) : []), ...curKeys.slice(0, cap)], errs };
 }
-async function pollSec(p: Poller, st: PState): Promise<{ n: number; seen: string[] }> {
-  const cik = String(p.cik).padStart(10, "0");
-  const d: any = JSON.parse(await getText(`https://data.sec.gov/submissions/CIK${cik}.json`, p.user_agent));
-  const r = d?.filings?.recent; if (!r?.accessionNumber) throw new Error("sec: unexpected response");
-  const forms = (p.forms ?? []).map((f) => f.toUpperCase());
-  const seen = new Set(st.seen ?? []); const first = st.seen === undefined; let n = 0;
-  for (let i = 0; i < Math.min(r.accessionNumber.length, 40); i++) {
-    const f = String(r.form[i]).toUpperCase();
-    if (forms.length && !forms.some((w) => f === w || f.startsWith(w + "/") || (w.endsWith("*") && f.startsWith(w.slice(0, -1))))) continue;
-    if (!seen.has(r.accessionNumber[i])) { seen.add(r.accessionNumber[i]); if (!first) n++; }
-  }
-  return { n, seen: [...seen].slice(-200) };
+async function sha256Hex(s: string): Promise<string> {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("").slice(0, 24);
 }
-export async function quote(symbol: string): Promise<{ price: number; prev: number }> {
-  const d: any = JSON.parse(await getText(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?interval=5m&range=1d&includePrePost=true`));
-  const res = d?.chart?.result?.[0]; const meta = res?.meta;
-  const closes: number[] = (res?.indicators?.quote?.[0]?.close ?? []).filter((v: any) => typeof v === "number");
-  const price = closes.length ? closes[closes.length - 1] : Number(meta?.regularMarketPrice);
-  const prev = Number(meta?.chartPreviousClose ?? meta?.previousClose);
-  if (!(price > 0) || !(prev > 0)) throw new Error("yahoo: no price");
-  return { price, prev };
+function stripHtml(raw: string): string {
+  return ent(raw.replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, " ").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+}
+async function pollUrl(p: Poller, st: PState): Promise<{ n: number; seen: string[] }> {
+  const text = stripHtml(await getText(p.url!));
+  const oldList = st.seen ?? []; const seen = new Set(oldList); const first = st.seen === undefined;
+  if (p.pattern) {
+    const rx = new RegExp(p.pattern, "g"); const cur: string[] = []; const curSet = new Set<string>(); let n = 0;
+    for (const m of text.matchAll(rx)) {
+      const v = (m[1] ?? m[0] ?? "").trim(); if (!v) continue;
+      const k = "m:" + (await sha256Hex(v));
+      if (!curSet.has(k)) { curSet.add(k); cur.push(k); }
+      if (!seen.has(k)) { seen.add(k); if (!first) n++; }
+    }
+    if (!cur.length) return { n: 0, seen: oldList };
+    const cap = Math.min(20000, Math.max(800, cur.length + 200));
+    const oldOnly = oldList.filter((k) => !curSet.has(k));
+    const keepOld = Math.max(0, cap - cur.length);
+    return { n, seen: [...(keepOld ? oldOnly.slice(-keepOld) : []), ...cur.slice(0, cap)] };
+  }
+  const h = "h:" + (await sha256Hex(text));
+  const n = !first && !seen.has(h) ? 1 : 0;
+  return { n, seen: [h] };
+}
+export function jsonPath(obj: any, path?: string): any {
+  if (!path) return obj;
+  let cur = obj;
+  for (const part of path.split(".")) {
+    if (cur === null || cur === undefined) return undefined;
+    if (Array.isArray(cur)) {
+      const idx = Number(part); if (!Number.isInteger(idx)) return undefined;
+      if (idx < 0) { const nn = cur.filter((x) => x !== null && x !== undefined); cur = nn[nn.length + idx]; }
+      else cur = cur[idx];
+    } else if (typeof cur === "object") cur = cur[part];
+    else return undefined;
+  }
+  return cur;
+}
+async function pollJson(p: Poller, st: PState): Promise<{ n: number; seen?: string[]; ref?: number; extra?: Record<string, unknown> }> {
+  const hdrs: Record<string, string> = { accept: "application/json", ...(p.headers ?? {}) };
+  const d: any = JSON.parse(await getText(p.url!, hdrs));
+  if (p.value_path) {
+    const val = jsonPath(d, p.value_path);
+    if (typeof val !== "number" || !Number.isFinite(val)) throw new Error(`json: value_path ${p.value_path} is not a number`);
+    const extRef = p.ref_path ? jsonPath(d, p.ref_path) : undefined;
+    const baseRef = st.ref !== undefined ? st.ref : (typeof extRef === "number" && Number.isFinite(extRef) && extRef !== 0 ? extRef : val);
+    if (st.ref === undefined && (extRef === undefined || extRef === val)) return { n: 0, ref: val };
+    if (baseRef === 0) return { n: 0, ref: val };
+    const move = (val - baseRef) / baseRef;
+    if (Math.abs(move) * 100 >= p.threshold_pct!) {
+      return { n: 1, ref: val, extra: { value: val, ref: baseRef, move_pct: Math.round(move * 10000) / 100 } };
+    }
+    return { n: 0, ref: st.ref ?? baseRef };
+  }
+  const rows = p.items_path ? jsonPath(d, p.items_path) : d;
+  if (!Array.isArray(rows)) throw new Error(`json: expected array at ${p.items_path ?? "root"}`);
+  const m = p.match ? new RegExp(p.match, "i") : null, x = p.exclude ? new RegExp(p.exclude, "i") : null;
+  const oldList = st.seen ?? []; const seen = new Set(oldList); const first = st.seen === undefined;
+  const cur: string[] = []; const curSet = new Set<string>(); let n = 0;
+  const pick = (row: any, f: string | undefined, fbs: string[]) => {
+    if (f) return jsonPath(row, f);
+    for (const fb of fbs) if (row && typeof row === "object" && row[fb] !== undefined && row[fb] !== null && row[fb] !== "") return row[fb];
+    return undefined;
+  };
+  for (const raw of rows.slice(0, 2000)) {
+    const row = raw && typeof raw === "object" ? raw : { title: String(raw) };
+    const title = String(pick(row, p.title_field, ["title", "name", "headline", "summary"]) ?? "");
+    if ((m && !m.test(title)) || (x && x.test(title))) continue;
+    const rawId = pick(row, p.id_field, ["id", "guid", "slug", "url", "html_url"]);
+    const id = String(rawId ?? (title || JSON.stringify(row).slice(0, 120))).slice(0, 300);
+    if (!curSet.has(id)) { curSet.add(id); cur.push(id); }
+    if (!seen.has(id)) { seen.add(id); if (!first) n++; }
+  }
+  if (!cur.length) return { n: 0, seen: oldList };
+  const cap = Math.min(20000, Math.max(800, cur.length + 200));
+  const oldOnly = oldList.filter((k) => !curSet.has(k));
+  const keepOld = Math.max(0, cap - cur.length);
+  return { n, seen: [...(keepOld ? oldOnly.slice(-keepOld) : []), ...cur.slice(0, cap)] };
 }
 
 export async function runPoller(env: Env, mid: string, s: Sched, p: Poller, now: number): Promise<string> {
@@ -303,34 +373,20 @@ export async function runPoller(env: Env, mid: string, s: Sched, p: Poller, now:
   }
   const savedPoll = st.last_poll ?? 0; const core = (x: PState) => JSON.stringify({ ...x, last_poll: undefined, last_ok: undefined });
   const liveDue = () => now - savedPoll >= LIVE_MIN * 60000;
-  if (p.kind === "x_profiles") {
-    let r: string;
-    try { r = await runX(env, mid, s, p, now); }
-    catch (e: any) {
-      const msg = String(e?.message ?? e).slice(0, 200);
-      if (st.err !== msg || liveDue()) { st.err = msg; st.err_at = new Date(now).toISOString(); st.last_poll = now; await putJ(env, key, st); }
-      throw new Error(`${p.name}: ${msg}`);
-    }
-    const cur = (await getJ<PState>(env, key)) ?? {}; cur.last_poll = now; cur.last_ok = now; cur.err = null;
-    if (/rang/.test(r)) { cur.last_ring = now; cur.pending = 0; }
-    else if (/unrouted/.test(r)) { cur.pending = 1; }
-    if (/rang|unrouted/.test(r) || now - (st.last_poll ?? 0) >= LIVE_MIN * 60000) await putJ(env, key, cur);
-    return r;
-  }
   const before = core(st);
   try {
     let n = 0; let extra: Record<string, unknown> = {};
     if (p.kind === "feed") { const r = await pollFeed(p, st); n = r.n; if (n || st.fseen === undefined) { st.fseen = r.seen; delete st.seen; } if (r.errs.length) extra.partial_errors = r.errs.length; }
-    else if (p.kind === "sec_edgar") { const r = await pollSec(p, st); n = r.n; if (n || st.seen === undefined) st.seen = r.seen; }
+    else if (p.kind === "url") { const r = await pollUrl(p, st); n = r.n; if (n || st.seen === undefined) st.seen = r.seen; }
     else {
-      const q = await quote(p.symbol!); if (st.ref === undefined) st.ref = q.prev;
-      const move = q.price / st.ref - 1;
-      if (Math.abs(move) * 100 >= p.threshold_pct!) { n = 1; extra = { symbol: p.symbol, price: q.price, ref: st.ref, move_pct: Math.round(move * 10000) / 100, prev_close: q.prev }; st.ref = q.price; }
+      const r = await pollJson(p, st); n = r.n;
+      if (r.seen !== undefined && (n || st.seen === undefined)) st.seen = r.seen;
+      if (r.ref !== undefined) st.ref = r.ref;
+      if (r.extra) extra = r.extra;
     }
     if (st.err) { st.err = null; }
     st.last_poll = now; st.last_ok = now;
     if (n) st.pending = (st.pending ?? 0) + n;
-    // v0.5.2: a count held by min_gap rings on the first due tick past the gap too, not only when new items arrive
     if (st.pending && gapOk()) return flush(env, mid, s, p, st, key, now, extra, core(st) !== before || liveDue());   // unrouted + nothing new: no write
     if (core(st) !== before || liveDue()) await putJ(env, key, st);
     return n ? `held ${st.pending}` : st.pending ? `held ${st.pending}` : "none";
@@ -346,25 +402,6 @@ async function flush(env: Env, mid: string, s: Sched, p: Poller, st: PState, key
   if (r === "rang") { st.pending = 0; st.last_ring = now; }
   if (persist || r === "rang") await putJ(env, key, st);
   return r === "rang" ? `rang ${p.name}` : r === "unrouted" ? `unrouted (held ${st.pending})` : `ring failed: ${r}`;
-}
-// x_profiles: the vendored xpoll with its keys under xp:<mid>:<name>: and a send() that stores the candidate list for `items`.
-async function runX(env: Env, mid: string, s: Sched, p: Poller, now: number): Promise<string> {
-  const pre = `xp:${mid}:${p.name}:`;
-  const kv = { get: (k: string) => env.DEDUP.get(pre + k), put: async (k: string, v: string, o?: any) => { if (k !== "lastXSweep") await env.DEDUP.put(pre + k, v, o); } } as unknown as KVNamespace;
-  let rang = "none";
-  const r = await runXPoll({ kv, apiKey: env.PARALLEL_API_KEY, now, rules: p.rules!, hoursOk: true, dry: false,
-    minGapMin: p.min_gap_min ?? 120, maxAgeMin: p.max_age_min ?? 240, maxCands: p.max_cands ?? 10, urgentLikes: p.urgent_likes ?? 1500,
-    staleMin: p.stale_min ?? 360, defaultEveryMin: p.every_min ?? 60,
-    send: async (subject, text) => {
-      const ik = `items:${mid}:${p.name}`; const prev = (await getJ<{ batches: { text?: string }[] }>(env, ik)) ?? { batches: [] };
-      if (prev.batches[prev.batches.length - 1]?.text !== text) {
-        prev.batches = [...prev.batches, { at: new Date(now).toISOString(), subject, text }].slice(-6); await putJ(env, ik, prev);
-      }
-      const res = await ring(env, mid, s, { type: "source.new", source: p.name, kind: "x_profiles", count: prev.batches.length });
-      if (res !== "rang" && res !== "unrouted") throw new Error(res); // xpoll keeps the candidates and retries
-      rang = res;
-    } });
-  return `x ${String(r.action)}${rang !== "none" ? " " + rang : ""}`;
 }
 
 // ---------- cron entry (v0.6.0 H4: reads idx:sched -> 0 KV list() ops per 10-min tick) ----------

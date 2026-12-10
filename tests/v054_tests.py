@@ -34,17 +34,20 @@ def run(check, Env, TK):
     st = json.load(open(os.path.join(T, "g54", "state.json")))
     check("runlog: runs.<kind>.n counts runs of that kind", st["runs"]["sweep"]["n"] == 1 and st["runs"]["check"]["n"] == 1, st["runs"])
 
-    # ---------------- Farside helper (fixture) and {kit} in command sources
-    kit = os.path.dirname(TK); helper = os.path.join(kit, "sources", "farside_btc.py"); fx = os.path.join(kit, "sources", "testdata_farside_btc.html")
-    r = subprocess.run([sys.executable, helper, "--url", "file://" + fx, "--days", "5"], capture_output=True, text=True)
-    items = json.loads(r.stdout) if r.returncode == 0 else None
-    check("farside_btc: parses the flow table; a day with unreported funds and the Total row are left out",
-          items is not None and [i["id"] for i in items] == ["farside-btc:2026-12-03", "farside-btc:2026-12-02", "farside-btc:2026-12-01"], r.stdout + r.stderr)
-    check("farside_btc: outflow in parentheses is negative, thousands separators parsed, previous day and largest funds shown",
-          items and items[1]["title"] == "BTC ETF net flow +204.6M USD (2 Dec 2026)" and "-395.4M" in items[1]["content"]
-          and items[0]["content"].startswith("US spot BTC ETF net flow +1,006.2M USD on 3 Dec 2026") and "IBIT +1,020.4M" in items[0]["content"], items)
-    src = {"name": "flows", "type": "command", "command": f"{sys.executable} {{kit}}/sources/farside_btc.py --url file://{fx} --days 5"}
-    code, d, *_ = R("ext", "g54", "add", "sources", json.dumps(src), extra={"TRACKER_ALLOW_FILE_URLS": "1"})
-    code2, d2, *_ = R("source", "run", "g54", "--name", "flows", "--force")
-    check("command source: {kit} resolves to the kit folder; first run baselines the fixture's 3 days",
-          code == 0 and code2 == 0 and (d2.get("baselined") or {}).get("flows") == 3 and not d2.get("errors"), (d, d2))
+    # ---------------- {kit} and {scripts} placeholders in command sources
+    sc_dir = os.path.join(T, "g54", "scripts"); os.makedirs(sc_dir, exist_ok=True)
+    helper = os.path.join(sc_dir, "emit_items.py")
+    open(helper, "w").write(
+        "import json, sys\n"
+        "kit_ver = open(sys.argv[1]).read().strip()\n"
+        "print(json.dumps([\n"
+        "  {'id': 'it:1', 'title': f'Item 1 ({kit_ver})', 'url': 'https://example.org/1', 'date': '2026-12-03', 'content': 'first'},\n"
+        "  {'id': 'it:2', 'title': 'Item 2', 'url': 'https://example.org/2', 'date': '2026-12-02', 'content': 'second'},\n"
+        "  {'id': 'it:3', 'title': 'Item 3', 'url': 'https://example.org/3', 'date': '2026-12-01', 'content': 'third'},\n"
+        "]))\n"
+    )
+    src = {"name": "items", "type": "command", "command": f"{sys.executable} {{scripts}}/emit_items.py {{kit}}/VERSION"}
+    code, d, *_ = R("ext", "g54", "add", "sources", json.dumps(src))
+    code2, d2, *_ = R("source", "run", "g54", "--name", "items", "--force")
+    check("command source: {scripts} and {kit} resolve cleanly; first run baselines 3 items",
+          code == 0 and code2 == 0 and (d2.get("baselined") or {}).get("items") == 3 and not d2.get("errors"), (d, d2))

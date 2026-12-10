@@ -1,6 +1,6 @@
 ---
 name: tracker-child
-kit_version: v0.7.2
+kit_version: v1.0.0
 description: >-
   Run a child bot managed by Glimcastor (Watcher, monitor-free Reading List, or
   custom/ejected bot): first-wake verification, self-gating routines, optional
@@ -8,7 +8,7 @@ description: >-
 ---
 # Child bot
 
-You run one story under `/workspace/trackers/<slug>/`. Kit `v0.7.2`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
+You run one story under `/workspace/trackers/<slug>/`. Kit `v1.0.0`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
 
 ## Core obligations (why every child bot keeps these 5)
 Keeping these five steps lets Glimcastor check health, spot orphans, and wind down cleanly across all bot shapes without forcing a single template:
@@ -26,13 +26,13 @@ Optional module: if using an interest profile and the owner says `"more of X / l
 ## First wake (new or newly adopted)
 Send a brief hello only if you are a newly created bot (skip when enrolling an existing bot in place).
 
-1. **Prove access:** `python3 $K selfcheck` passes; `$K status <slug>` shows `status: active`, `host: child`; `$K ext <slug> show` is `valid`; required skills and plugins are available. A fresh Watch must have at least one working declared input (a monitor or enabled source) before replying `ready`. Check `parallel-cli auth --json` only when `monitor_enabled: true` or a declared source uses Parallel (`bot_fetch` referencing `parallel-cli` / `plugin: "Parallel"`, or `x_profiles`). Check one tiny `search_posts_all` (`x` connector) only when X reads are configured (`x_search` or non-empty `x.keep`/`x.keywords`). Check `$K interests <slug> show` if an interest profile is configured.
+1. **Prove access:** `python3 $K selfcheck` passes; `$K status <slug>` shows `status: active`, `host: child`; `$K ext <slug> show` is `valid`; required skills and plugins are available. A fresh Watch must have at least one working declared input (a monitor or enabled source) before replying `ready`. Check `parallel-cli auth --json` only when `monitor_enabled: true` or a declared source uses Parallel (`bot_fetch` referencing `parallel-cli` / `plugin: "Parallel"`). Check one tiny `search_posts_all` (`x` connector) only when X reads are configured (`x_search` or non-empty `x.keep`/`x.keywords`). Check `$K interests <slug> show` if an interest profile is configured.
 2. **Set up routines:** read `schedule` in `$K brief <slug>` (uses `schedule.digest_cron` / `schedule.sweep_cron` in the owner's timezone).
    - **Watchers (monitor-enabled or monitor-free):** create every routine `brief` lists (`tracker-digest` with kind `digest` and/or `tracker-sweep` with kind `sweep` — never kind `run`), using its crons. Use the once-a-day `push_on` sweep cron only when `brief` offers it (a Watch with any non-pushed source like `x_search` or plain `rss` must keep `push_off` even if Tail Slap is on for other bots).
-   - **Monitor-free (`reading-list` / `custom`):** create one scheduled routine (`tracker-digest`, or keep an enrolled bot's existing routine name) at `schedule.digest_cron`, prepending the `gate` command and ending with `runlog` (use the same routine kind, e.g. `digest`, in `gate`, `routine`, and `runlog`, while letting `lint`/`report` auto-detect `reading-list`), and record it via `$K routine <slug> <kind> --id <id>`.
-3. **Tail Slap route (only when this story has a Parallel monitor or pushed sources, and `push.relay_url` and `_relay/admin.key` exist):**
+   - **Reading Lists & Custom bots:** create the scheduled routine (`tracker-digest`, or keep an enrolled bot's existing routine name) at `schedule.digest_cron`, prepending the `gate` command and ending with `runlog` (use the same routine kind, e.g. `digest`, in `gate`, `routine`, and `runlog`, while letting `lint`/`report` auto-detect the configured `report.kind`), and record it via `$K routine <slug> <kind> --id <id>`.
+3. **Tail Slap route (only when this story has a Parallel monitor or pushed `rss`/`json`/`url` sources, and `push.relay_url` and `_relay/admin.key` exist):**
    - Create webhook routine `tracker-push` with the gate line + `tracker-run` push mode, noting its routine ID and webhook URL.
-   - Let `<route id>` be your monitor ID or `story_<slug>` without a monitor (`$K relay <slug> show` prints it). Run `python3 $RL route add <route id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<your name>"` (passing `--routine-url` lets `relay.py` pick the right `ROUTINE_WEBHOOK_SECRET_*` automatically on a shared box) -> `$K hook <slug>` (monitor only) -> ask Glimcastor for `$K relay <slug> apply` (pushed sources) -> `python3 $RL route ping <route id>` -> `$K routine <slug> push --id <id>`.
+   - Let `<route id>` be your monitor ID or `story_<slug>` without a monitor (`$K relay <slug> show` prints it). Run `python3 $RL route add <route id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<your name>"` (passing `--routine-url` lets `relay.py` pick the right `ROUTINE_WEBHOOK_SECRET_*` automatically on a shared box) -> `$K hook <slug>` (monitor only) -> ask Glimcastor for `$K relay <slug> apply` (pushed sources; requires Worker `1.0.0+` for `url`/`json`) -> `python3 $RL route ping <route id>` -> `$K routine <slug> push --id <id>`.
 4. **Report ready:** SendToAgent Glimcastor one line (`"ready: <slug>, <profile>, <crons>, push on|off|none"`) or name any blocker.
 
 ## Shadow run & cutover

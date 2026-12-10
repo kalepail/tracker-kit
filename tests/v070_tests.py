@@ -59,17 +59,18 @@ def run(check, Env, TK):
         c2, d2, *_ = R("new", "xw-nm", "--title", "NoMon Compat", "--affects", "compat", "--mode", "event", "--no-monitor")
         c3, d3, *_ = R("new", "mw", "--title", "Mon Watch", "--affects", "web watch", "--mode", "event", "--monitor")
         c4, _, o4, _ = R("new", "bad1", "--title", "B", "--affects", "a", "--mode", "event", "--monitor", "--no-monitor")
-        c5, _, o5, _ = R("new", "bad2", "--title", "B", "--affects", "a", "--mode", "scheduled", "--profile", "reading-list", "--monitor")
-        check("v0.7.0 new: monitor-free by default; --no-monitor no-op; --monitor opt-in; invalid combos refused",
+        c5, d5, o5, _ = R("new", "rl-mon", "--title", "RL Mon", "--affects", "a", "--mode", "scheduled", "--profile", "reading-list", "--monitor")
+        check("v1.0.0 new: monitor-free by default; --no-monitor no-op; --monitor opt-in (including reading-list); invalid combos refused",
               c1 == 0 and d1.get("profile") == "watch" and d1.get("monitor_enabled") is False
               and c2 == 0 and d2.get("monitor_enabled") is False
               and c3 == 0 and d3.get("monitor_enabled") is True
               and c4 != 0 and "cannot pass both" in o4
-              and c5 != 0 and "not allowed" in o5,
-              f"{d1} | {d2} | {d3} | {o4} | {o5}")
+              and c5 == 0 and d5.get("profile") == "reading-list" and d5.get("monitor_enabled") is True,
+              f"{d1} | {d2} | {d3} | {o4} | {d5}")
 
-        # Clean up mw for pure monitor-free checks first
+        # Clean up mw and rl-mon for pure monitor-free checks first
         R("winddown", "--slug", "mw", "--yes")
+        R("winddown", "--slug", "rl-mon", "--yes")
         R("winddown", "--slug", "xw-nm", "--yes")
 
         # 2. set monitor guards & auto-init
@@ -297,29 +298,26 @@ def run(check, Env, TK):
         finally:
             srv.shutdown()
 
-        # 9. x_profiles story_<slug>, cutover concrete kinds, status --reopen wording
-        R("new", "xpw", "--title", "XP Story", "--affects", "Track handles", "--mode", "event")
-        R("ext", "xpw", "add", "sources", json.dumps({
-            "name": "xp", "type": "x_profiles",
-            "rules": [{"h": ["agency"], "kw": ["launch"]}],
+        # 9. story_<slug> push route for json source, cutover concrete kinds, status --reopen wording
+        R("new", "jpw-st", "--title", "JSON Push Story", "--affects", "Track releases", "--mode", "event")
+        R("ext", "jpw-st", "add", "sources", json.dumps({
+            "name": "rel", "type": "json", "url": "https://api.example.org/releases",
             "push": {"every_min": 60}
         }))
-        _, ex_xp, *_ = R("ext", "xpw", "show")
-        _, sr_xp, *_ = R("source", "run", "xpw", "--force")
+        _, rs_jp, *_ = R("relay", "jpw-st", "show")
         ad_c, ad_d, *_ = R("adopt", "ad-ev", "--no-monitor", "--profile", "watch", "--mode", "event", "--no-shadow",
                            "--agent-id", "ag_ad1", "--agent-name", "Ad Ev Watch", "--title", "Ad Ev", "--affects", "test")
         ad2_c, ad2_d, *_ = R("adopt", "ad-both", "--no-monitor", "--profile", "watch", "--mode", "both", "--every-days", "1", "--hour", "8", "--no-shadow",
                              "--agent-id", "ag_ad2", "--agent-name", "Ad Both Watch", "--title", "Ad Both", "--affects", "test")
-        R("winddown", "--slug", "xpw", "--yes")
-        ro_c, ro_d, *_ = R("status", "xpw", "active", "--reopen")
-        check("v0.7.0 x_profiles story_<slug>, cutover concrete kinds (no <kind>), reopen monitor-free wording",
-              "story_xpw" in ex_xp["instructions"] and "<monitor_id>" not in ex_xp["instructions"]
-              and "story_xpw" in sr_xp["bot_sources_due"][0]["how"] and "<monitor_id>" not in sr_xp["bot_sources_due"][0]["how"]
+        R("winddown", "--slug", "jpw-st", "--yes")
+        ro_c, ro_d, *_ = R("status", "jpw-st", "active", "--reopen")
+        check("v1.0.0 json push story_<slug>, cutover concrete kinds (no <kind>), reopen monitor-free wording",
+              rs_jp["monitor_id"] == "story_jpw-st" and rs_jp["schedule"]["pollers"][0]["kind"] == "json"
               and ad_c == 0 and "<kind>" not in json.dumps(ad_d["cutover_steps"]) and "--kind sweep" in json.dumps(ad_d["cutover_steps"])
               and ad2_c == 0 and "<kind>" not in json.dumps(ad2_d["cutover_steps"])
               and "--kind sweep" in json.dumps(ad2_d["cutover_steps"]) and "--kind digest" in json.dumps(ad2_d["cutover_steps"])
               and ro_c == 0 and "old monitor is cancelled" not in json.dumps(ro_d.get("warnings", [])),
-              f"xp={ex_xp['instructions']} | ad={ad_d.get('cutover_steps')} | ad2={ad2_d.get('cutover_steps')} | ro={ro_d}")
+              f"rs={rs_jp} | ad={ad_d.get('cutover_steps')} | ad2={ad2_d.get('cutover_steps')} | ro={ro_d}")
 
         # 10. orphans: source-less monitor-free watch in incomplete_stories; mixed-fleet soft degradation
         e2 = Env()
@@ -584,9 +582,9 @@ def run(check, Env, TK):
               and dr_c == 3 and any("re-alert" in x for x in dr_d["problems"]),
               f"no1={no1_d} no2={no2_d} dr={dr_d}")
 
-        # K-04: what would flip it bullets on labeled-signal Watch pass lint and do not trigger repeats
+        # K-04: explicit companion_section bullets on labeled-signal Watch pass lint and do not trigger repeats
         R("new", "sigw", "--title", "Crypto Signal", "--affects", "Track BTC", "--mode", "event")
-        R("ext", "sigw", "set", 'report={"signal":{"kind":"lean","labels":["bullish","bearish","neutral"],"require_sources":true,"confidence":true,"disclaimer":"opinion, not advice"}}')
+        R("ext", "sigw", "set", 'report={"signal":{"kind":"lean","labels":["bullish","bearish","neutral"],"require_sources":true,"confidence":true,"disclaimer":"opinion, not advice","companion_section":"what would flip it"}}')
         R("opened", "sigw", "https://example.org/flows")
         d_sig = os.path.join(e.dir, "sig.md")
         open(d_sig, "w").write(
@@ -745,17 +743,17 @@ def run(check, Env, TK):
         R("new", "monrss", "--title", "Mon Plain RSS", "--affects", "test", "--mode", "event", "--host", "child", "--monitor")
         R("ext", "monrss", "add", "sources", json.dumps({"name": "f", "type": "rss", "url": "https://example.org/f.xml"}))
         _, br_monrss, *_ = R("brief", "monrss")
-        # K-23: adopt/set reading-list monitor refused; custom --monitor keeps custom name + enroll-brief without monitor-free wording
-        ad_rl_c, _, ad_rl_o, _ = R("adopt", "badrl", "--profile", "reading-list", "--monitor", "monitor_1", "--agent-id", "a", "--agent-name", "B", "--title", "B", "--affects", "t")
-        R("new", "rl1", "--title", "RL One", "--affects", "test", "--mode", "scheduled", "--profile", "reading-list")
-        set_rl_c, _, set_rl_o, _ = R("set", "rl1", 'monitor.id="monitor_1"')
+        # K-23 / v1.0.0: reading-list may opt into a monitor; custom --monitor keeps custom name + enroll-brief without monitor-free wording
+        ad_rl_c, _, ad_rl_o, _ = R("adopt", "okrl", "--profile", "reading-list", "--monitor", "monitor_1", "--agent-id", "a", "--agent-name", "B", "--title", "B", "--affects", "t", extra={"PARALLEL_CLI": e.cli})
+        R("new", "rl1-m", "--title", "RL One", "--affects", "test", "--mode", "scheduled", "--profile", "reading-list")
+        set_rl_c, _, set_rl_o, _ = R("set", "rl1-m", 'monitor.id="monitor_1"')
         R("new", "custm", "--title", "Custom Mon", "--affects", "test", "--mode", "event", "--profile", "custom", "--monitor", "--host", "child")
         _, br_custm, *_ = R("brief", "custm")
-        check("v0.7.2 K-21 & K-23 brief X/push_on/push_off accuracy, reading-list monitor blocks, and custom --monitor enroll-brief wording",
+        check("v1.0.0 K-21 & K-23 brief X/push_on/push_off accuracy, reading-list monitor opt-in, and custom --monitor enroll-brief wording",
               "what's on X" not in br_bigrss["description"] and "what's on X" in br_xw2["description"] and "what's on X" in br_mw2["description"]
               and "with Tail Slap on (one backstop sweep)" in br_rsspu["brief"]
               and "with Tail Slap on (one backstop sweep)" not in br_monrss["brief"] and "sources without `push` only run on a sweep" in br_monrss["brief"]
-              and ad_rl_c != 0 and set_rl_c != 0
+              and ad_rl_c == 0 and set_rl_c == 0
               and br_custm["name"] == "Custom Mon" and "monitor-free" not in br_custm["brief"] and "No Parallel monitor is created" not in br_custm["brief"],
               f"big={br_bigrss['description']} rsspu={br_rsspu['brief']} monrss={br_monrss['brief']} custm={br_custm}")
 
@@ -856,7 +854,6 @@ def run(check, Env, TK):
                 ev1_c, _, ev1_o = rr2("route", "ls", "--relay", evil_url)
                 ev2_c, _, ev2_o = rr2("route", "add", "story_x", "--relay", evil_url, "--routine-id", "R1", "--routine-url", "https://r.test/h", "--tracker", "x", extra={"ROUTINE_WEBHOOK_SECRET_R1": "sk_never_sent"})
                 ev3_c, _, ev3_o = rr2("sched", "get", "story_x", "--relay", evil_url)
-                ev4_c, _, ev4_o = rr2("items", "story_x", "--source", "xp", "--relay", evil_url)
             finally:
                 esrv.shutdown()
             # K-07a: failed Worker delete preserves KV, admin.key, and push.relay_url
@@ -872,7 +869,7 @@ def run(check, Env, TK):
             check("v0.7.2 K-07..K-09 relay.py skip->deploy custom name, origin pinning, and teardown gating/setup cleanup",
                   dc_c == 0 and s_after_dep["push"]["worker"] == "custom-relay" and s_after_dep["push"]["ok"] is True
                   and s_after_dep["push"]["status"] == "ok" and "skipped" not in str(s_after_dep["push"].get("note", ""))
-                  and all(c_ != 0 for c_ in (ev1_c, ev2_c, ev3_c, ev4_c)) and evil_hits == []
+                  and all(c_ != 0 for c_ in (ev1_c, ev2_c, ev3_c)) and evil_hits == []
                   and tf_c == 1 and tf_j["verified_zero"] is False and len(wr_after_fail["kv"]) == 1
                   and kf_after_fail and bool(s_after_fail["push"].get("relay_url"))
                   and ts_c == 0 and ts_j["verified_zero"] is True and not os.path.exists(kf2)
@@ -880,7 +877,7 @@ def run(check, Env, TK):
                   and "version" not in s_after_ok["push"] and "worker" not in s_after_ok["push"]
                   and bool(s_after_ok["push"].get("account_id"))
                   and o_after.returncode == 0 and o_after_j["checks_complete"] is True,
-                  f"dep={s_after_dep.get('push')} evil=({ev1_c},{ev2_c},{ev3_c},{ev4_c},hits={evil_hits}) fail=({tf_j},kv={wr_after_fail['kv']}) ok=({ts_j},setup={s_after_ok.get('push')},orph={o_after_j})")
+                  f"dep={s_after_dep.get('push')} evil=({ev1_c},{ev2_c},{ev3_c},hits={evil_hits}) fail=({tf_j},kv={wr_after_fail['kv']}) ok=({ts_j},setup={s_after_ok.get('push')},orph={o_after_j})")
         finally:
             shutil.rmtree(rd2, ignore_errors=True)
     finally:

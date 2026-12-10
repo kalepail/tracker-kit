@@ -2,12 +2,12 @@
 """Filter X search/timeline tool-result files for trackers. Read-only, no network.
 
 usage: xfilter.py RESULT_FILE [RESULT_FILE ...] [--state STATE.json --query NAME] [--kw REGEX] [--min-likes N]
-                  [--min-followers N] [--keep h1,h2,...] [--max-chars 240] [--no-commit]
+                  [--min-followers N] [--keep h1,h2,...] [--tz ZONE] [--max-chars 240] [--no-commit]
 
 RESULT_FILE: the file a CallDynamicTool call wrote with write_to_file=true (search_posts_all / get_users_timeline).
   If the tool output was cut ('[... bytes omitted ... Full text: <path> ...]'), the full file named there is read instead.
 Prints one line per NEW post that passes the filters:
-  YYYY-MM-DD HH:MM ET @user (followers) likes id | text | first urls
+  YYYY-MM-DD HH:MM TZ @user (followers) likes id | text | first urls
 A post passes if author is in --keep, OR (matches --kw if given AND likes>=--min-likes AND followers>=--min-followers
  where either threshold met is enough when both are given: likes>=min-likes OR followers>=min-followers).
 --state/--query: JSON file with {"since_id": {query: newest_id}, "seen": [post ids]}; posts already in "seen" are skipped;
@@ -18,7 +18,13 @@ import json, sys, re, argparse, os, fcntl, contextlib, time
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
-ET = ZoneInfo("America/New_York")
+def resolve_tz(name=None):
+    for cand in (name, os.environ.get("TRACKER_TZ"), os.environ.get("TZ"), "UTC"):
+        if cand:
+            try: return ZoneInfo(cand)
+            except Exception:
+                if cand == name: raise SystemExit(f"unknown time zone {cand!r}")
+    return timezone.utc
 
 @contextlib.contextmanager
 def state_lock(state_path, timeout=30):
@@ -57,9 +63,10 @@ def main():
     ap.add_argument("files", nargs="+")
     ap.add_argument("--state"); ap.add_argument("--query", default="q")
     ap.add_argument("--kw"); ap.add_argument("--min-likes", type=int); ap.add_argument("--min-followers", type=int)
-    ap.add_argument("--keep", default=""); ap.add_argument("--max-chars", type=int, default=240)
+    ap.add_argument("--keep", default=""); ap.add_argument("--tz"); ap.add_argument("--max-chars", type=int, default=240)
     ap.add_argument("--no-commit", action="store_true")
     a = ap.parse_args()
+    tz = resolve_tz(a.tz)
     keep = {h.strip().lstrip("@").lower() for h in a.keep.split(",") if h.strip().lstrip("@")}
     kw = re.compile(a.kw, re.I) if a.kw else None
     st = {"since_id": {}, "seen": []}
@@ -88,7 +95,7 @@ def main():
                         ok = (a.min_likes is not None and lk >= a.min_likes) or (a.min_followers is not None and fol >= a.min_followers)
                 if not ok: continue
                 shown += 1
-                t = datetime.fromisoformat(p["created_at"].replace("Z", "+00:00")).astimezone(ET).strftime("%Y-%m-%d %H:%M ET")
+                t = datetime.fromisoformat(p["created_at"].replace("Z", "+00:00")).astimezone(tz).strftime("%Y-%m-%d %H:%M %Z")
                 urls = [e.get("expanded_url") for e in (p.get("entities") or {}).get("urls", []) if e.get("expanded_url") and "/photo/" not in e["expanded_url"] and "/video/" not in e["expanded_url"] and "twitter.com" not in e["expanded_url"] and "x.com/" not in e["expanded_url"]]
                 print(f"{t} @{un} ({fol}) {lk}\u2665 {pid} | {text[:a.max_chars]}" + (f" | {' '.join(urls[:2])}" if urls else ""))
         if a.state and not a.no_commit:

@@ -137,7 +137,7 @@ def run(check, Env, TK):
         code, d, *_ = R("ext", "cry", "show")
         ins_ = d["instructions"]
         check("ext show renders skills, plugin check, the source, the lean rule and the hard floor", all(x in ins_ for x in ("coinbase-price", "49086599", "x-poll", "Lean (opinion, not advice)", "Hard floor", "source record cry x-poll")), ins_)
-        code, d, *_ = R("brief", "cry"); check("brief carries the extensions and the custom profile line", "ext cry show" in d["brief"] and "x-poll" in d["brief"] and "lean signal the owner opted into" in d["description"] and "{{" not in d["brief"] + d["description"], d["description"])
+        code, d, *_ = R("brief", "cry"); check("brief carries the extensions and the custom profile line", "ext cry show" in d["brief"] and "x-poll" in d["brief"] and "labeled lean signal" in d["description"] and "{{" not in d["brief"] + d["description"], d["description"])
         code, d, *_ = R("gate", "cry", "--agent", "Crypto Watch", "--kind", "sweep"); check("gate reminds the bot to read its extensions", code == 0 and "ext cry show" in d.get("extensions", ""), d)
         code, d, *_ = R("status", "cry"); check("status shows calls and the extension summary", d["calls"] and d["calls"][0].startswith("confirmations") and d["extensions"]["report"] == ["signal: lean"], d)
         code, d, *_ = R("ext", "cry", "rm", "calls", "confirmations"); check("ext rm", code == 0 and "calls" not in d["extensions"], d)
@@ -152,7 +152,7 @@ def run(check, Env, TK):
         code, d, *_ = lint("cry", base + "lean (opinion, not advice): bearish, medium (~55%), per [farside](https://example.com/flows)\n\nwhy it matters to you: btc exposure.\n")
         check("lint: a story with the lean opt-in passes with a labeled, sourced lean line", code == 0, d)
         code, d, *_ = lint("cry", base + "lean: bearish, medium (~55%), per [farside](https://example.com/flows)\n\nwhy it matters to you: btc exposure.\n")
-        check("lint: a lean without 'not advice' fails", code == 3 and any("opinion, not an instruction" in x for x in d["problems"]), d)
+        check("lint: a lean without 'not advice' fails", code == 3 and any("opinion, not advice" in x for x in d["problems"]), d)
         code, d, *_ = lint("cry", base + "lean (opinion, not advice): bearish or bullish, medium\n\nwhy it matters to you: btc exposure.\n")
         check("lint: a lean must name exactly one label and cite a source", code == 3 and any("exactly one" in x for x in d["problems"]) and any("needs a source" in x for x in d["problems"]), d)
         code, d, *_ = lint("cry", base + "lean (opinion, not advice): bearish, high, per [farside](https://example.com/flows). you should sell now.\n\nwhy it matters to you: btc exposure.\n")
@@ -164,10 +164,11 @@ def run(check, Env, TK):
         code, d, *_ = lint("cry", base.replace("etf outflows hit $1b ([", "strategy's btc buy ([") + "why it matters to you: btc exposure.\n")
         check("lint: lint.allow lets a news 'buy' through for this story", code == 0, d)
         R("opened", "hrs", "https://example.com/flows")
+        R("ext", "hrs", "set", 'report.lint={"packs":["trading"]}')
         code, d, *_ = lint("hrs", base.replace("crypto", "hours") + "lean (opinion, not advice): bearish, per [farside](https://example.com/flows)\n\nwhy it matters to you: a.\n")
-        check("lint: a story without the opt-in still fails on bearish (buy/sell words)", code == 3 and any("trading word 'bearish'" in x for x in d["problems"]), d)
+        check("lint: a story with trading pack fails on bearish (buy/sell words)", code == 3 and any("trading word 'bearish'" in x for x in d["problems"]), d)
         code, d, *_ = lint("hrs", base.replace("crypto", "hours") + "why it matters to you: time to sell.\n")
-        check("lint: a story without the opt-in fails on 'sell'", code == 3 and any("sell" in x for x in d["problems"]), d)
+        check("lint: a story fails on hard-floor 'time to sell'", code == 3 and any("sell" in x or "trading" in x for x in d["problems"]), d)
         code, d, *_ = lint("hrs", base.replace("crypto", "hours") + "why it matters to you: the sell-off and buyback hit $1b.\n")
         check("lint: 'sell-off' and 'buyback' aren't trading words", code == 0, d)
         R("ext", "hrs", "set", 'report.sections=[{"name":"by theater","required":true}]', "report.max_words=60", 'report.lint={"ban":["escalation"]}')
@@ -186,11 +187,11 @@ def run(check, Env, TK):
         R("new", "src", "--title", "Src", "--affects", "a", "--mode", "event"); R("set", "src", 'monitor.id="monitor_src"')
         ext = {"sources": [{"name": "limits", "type": "url", "url": "file://" + page, "every": "1h"}, {"name": "pqc-feed", "type": "rss", "url": "file://" + feed},
                            {"name": "cmd", "type": "command", "command": f"python3 {cmdf}"}, {"name": "x-poll", "type": "x_search", "query": "pqc -is:retweet"},
-                           {"name": "nvda-price", "type": "price", "symbol": "NVDA", "threshold_pct": 5, "via": "robinhood-price skill", "reference": ["last_alert", "prev_close"]}]}
+                           {"name": "web-chk", "type": "bot_fetch", "how": "check vendor status page"}]}
         code, d, *_ = R("ext", "src", "set", "--file", _w(os.path.join(e.dir, "src-ext.json"), json.dumps(ext))); check("sources ext validates", code == 0, d)
         code, d, *_ = R("source", "run", "src")
         check("source run: first run baselines every kit source, lists bot sources due", code == 0 and d["new_events"] == [] and set(d["baselined"]) == {"limits", "pqc-feed", "cmd"}
-              and {x["name"] for x in d["bot_sources_due"]} == {"x-poll", "nvda-price"}, d)
+              and {x["name"] for x in d["bot_sources_due"]} == {"x-poll", "web-chk"}, d)
         _w(page, "<html><body><p>Free plan: 100,000 requests per day.</p><p>Paid plan now includes 20 million requests per month.</p></body></html>")
         _w(feed, '<?xml version="1.0"?><rss><channel><item><guid>g2</guid><title>PQC draft 2</title><link>https://ex.com/2</link></item><item><guid>g1</guid><title>PQC draft 1</title><link>https://ex.com/1</link></item></channel></rss>')
         code, d, *_ = R("source", "run", "src")
@@ -205,32 +206,38 @@ def run(check, Env, TK):
         code, d, *_ = R("source", "record", "src", "x-poll", '[{"id":"1871","url":"https://x.com/a/status/1871","text":"pqc news","author":"a"}]')
         code2, d2, *_ = R("source", "record", "src", "x-poll", '[{"id":"1871","url":"https://x.com/a/status/1871","text":"pqc news","author":"a"},{"id":"1872","text":"more"}]')
         check("source record (x_search): first record baselines, dedup on the next", code == 0 and d["baselined"] == 1 and len(d2["new_events"]) == 1 and d2["new_events"][0]["content"] == "more", (d, d2))
-        code, d, *_ = R("source", "record", "src", "nvda-price", '{"price": 100}'); check("price: first reading is the reference", d["new_events"] == [] and d["baselined"] == 1, d)
-        code, d, *_ = R("source", "record", "src", "nvda-price", '{"price": 103, "prev_close": 101}'); check("price: a 3% move is quiet", d["new_events"] == [], d)
-        code, d, *_ = R("source", "record", "src", "nvda-price", '{"price": 94.5, "url": "https://example.com/q"}')
-        pe = d["new_events"]; check("price: a 5.5% drop vs the last alert price is an event", len(pe) == 1 and "-5.50%" in pe[0]["content"], d)
-        R("mark", "src", "alert", pe[0]["event_id"][-8:])
-        code, d, *_ = R("source", "record", "src", "nvda-price", '{"price": 96}'); check("price: after the alert, 94.5 is the reference (96 is quiet)", d["new_events"] == [], d)
-        code, d, *_ = R("source", "list", "src"); pr = {x["name"]: x for x in d["sources"]}
-        check("source list shows state, runs kit|bot, ref price", pr["nvda-price"]["ref_price"] == 94.5 and pr["x-poll"]["runs"] == "bot" and pr["limits"]["runs"] == "kit", d)
-        # sec_edgar against a local server: needs a User-Agent with an email, sends it
-        got = {}
+        # generic json source (list mode + numeric threshold mode against local HTTP server)
+        got = {"metric": {"stats": {"current": 100.0, "prev": 100.0}}}
         class H(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
-                got["ua"] = self.headers.get("User-Agent"); got["path"] = self.path
-                body = json.dumps({"name": "NVIDIA CORP", "filings": {"recent": {"accessionNumber": ["0001045810-26-000123", "0001045810-26-000100"],
-                       "form": ["8-K", "4"], "filingDate": ["2026-12-08", "2026-12-01"], "primaryDocument": ["nvda-8k.htm", "f4.xml"], "items": ["5.02", ""]}}}).encode()
+                got["hdr"] = self.headers.get("X-Client-Name"); got["path"] = self.path
+                if self.path == "/releases.json":
+                    body = json.dumps({"data": {"items": [
+                        {"id": "rel-2", "name": "v2.0.0", "html_url": "https://example.org/rel/2", "published_at": "2026-12-08"},
+                        {"id": "rel-1", "name": "v1.0.0", "html_url": "https://example.org/rel/1", "published_at": "2026-12-01"},
+                    ]}}).encode()
+                else:
+                    body = json.dumps(got["metric"]).encode()
                 self.send_response(200); self.send_header("content-type", "application/json"); self.end_headers(); self.wfile.write(body)
             def log_message(self, *a): pass
         srv = http.server.HTTPServer(("127.0.0.1", 0), H); threading.Thread(target=srv.serve_forever, daemon=True).start()
-        SX = {"TRACKER_SEC_BASE": f"http://127.0.0.1:{srv.server_port}"}
-        R("ext", "src", "add", "sources", '{"name":"edgar","type":"sec_edgar","cik":"1045810","forms":["8-K"],"first_run":"emit"}')
-        code, d, *_ = R("source", "run", "src", "--name", "edgar", extra=SX)
-        check("sec_edgar: no User-Agent email -> a clear error, not a request", code != 0 and "User-Agent" in json.dumps(d["errors"]) and not got, d)
-        code, d, *_ = R("source", "run", "src", "--name", "edgar", "--force", extra={**SX, "TRACKER_SEC_USER_AGENT": "Tracker Kit test owner@example.com"})
+        base_u = f"http://127.0.0.1:{srv.server_port}"
+        R("ext", "src", "add", "sources", json.dumps({"name": "releases", "type": "json", "url": base_u + "/releases.json", "items_path": "data.items", "headers": {"X-Client-Name": "glimcastor"}, "first_run": "emit"}))
+        R("ext", "src", "add", "sources", json.dumps({"name": "latency", "type": "json", "url": base_u + "/metric.json", "value_path": "stats.current", "ref_path": "stats.prev", "threshold_pct": 5, "label": "p95 ms", "link_url": "https://status.example.org/metrics"}))
+        code, d, *_ = R("source", "run", "src", "--name", "releases", "--force")
         ne = d["new_events"]
-        check("sec_edgar: fetches CIK0001045810 with the User-Agent, keeps only 8-K, builds the archive link", len(ne) == 1 and got.get("ua") == "Tracker Kit test owner@example.com"
-              and got["path"] == "/submissions/CIK0001045810.json" and ne[0]["citations"][0]["url"] == "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000123/nvda-8k.htm", d)
+        check("json list source: fetches items_path with custom header and emits links", code == 0 and len(ne) == 2 and got.get("hdr") == "glimcastor" and ne[0]["citations"][0]["url"] == "https://example.org/rel/2", d)
+        code, d, *_ = R("source", "run", "src", "--name", "latency", "--force"); check("json threshold: first read baselines reference", code == 0 and d["new_events"] == [] and d["baselined"].get("latency") == 1, d)
+        got["metric"] = {"stats": {"current": 103.0, "prev": 101.0}}
+        code, d, *_ = R("source", "run", "src", "--name", "latency", "--force"); check("json threshold: 3% move is quiet", code == 0 and d["new_events"] == [], d)
+        got["metric"] = {"stats": {"current": 94.5, "prev": 101.0}}
+        code, d, *_ = R("source", "run", "src", "--name", "latency", "--force")
+        pe = d["new_events"]; check("json threshold: -5.5% drop vs reference emits event", code == 0 and len(pe) == 1 and "-5.50%" in pe[0]["content"], d)
+        R("mark", "src", "alert", pe[0]["event_id"][-8:])
+        got["metric"] = {"stats": {"current": 96.0, "prev": 101.0}}
+        code, d, *_ = R("source", "run", "src", "--name", "latency", "--force"); check("json threshold: after alert, 94.5 is new reference (96 is quiet)", code == 0 and d["new_events"] == [], d)
+        code, d, *_ = R("source", "list", "src"); pr = {x["name"]: x for x in d["sources"]}
+        check("source list shows state, runs kit|bot, ref_value", pr["latency"]["ref_value"] == 94.5 and pr["x-poll"]["runs"] == "bot" and pr["limits"]["runs"] == "kit", d)
         srv.shutdown()
         os.environ.pop("TRACKER_ALLOW_FILE_URLS", None)
         code, d, *_ = R("source", "run", "src", "--name", "limits", "--force"); check("file:// urls are refused outside tests", code != 0 and "only for tests" in json.dumps(d["errors"]), d)

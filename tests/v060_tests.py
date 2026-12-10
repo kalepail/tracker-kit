@@ -141,18 +141,18 @@ def run(check, Env, TK):
         check("H6: cmd_report unconditionally blocks hard-floor violation (even without --strict)",
               code == 3 and d["ok"] is False and "hard floor" in json.dumps(d) and not os.listdir(os.path.join(T, "watch1", "reports")), d)
         slop_bad = _w(os.path.join(e.dir, "slop.md"), "watch one · alert\ntldr: major win.\n\nwhat changed\n- earnings beat ([src](https://example.com/official))\n\nwhy it matters to you: affects a.\n")
+        R("ext", "watch1", "set", 'report.lint={"packs":["slop"]}')
         code, d, *_ = R("report", "watch1", slop_bad, "--strict")
-        check("H6: cmd_report --strict refuses any lint problem", code == 3 and d["ok"] is False and "slop" in json.dumps(d), d)
+        check("H6: cmd_report --strict refuses any lint problem (slop pack enabled)", code == 3 and d["ok"] is False and "major" in json.dumps(d), d)
+        R("ext", "watch1", "set", 'report.lint={"packs":[]}')
         code, d, *_ = R("ext", "watch1", "set", "report.require_opened=false")
-        check("H6: Watch story cannot disable require_opened", code == 3 and any("reading-list" in x for x in d["errors"]), d)
-        # Fable P0-1: Watch story cannot bypass link checks via reading-list report kind (CLI or ext)
-        unopened_rl = _w(os.path.join(e.dir, "unopened-rl.md"), "- [unopened article](https://example.com/never-opened) — trying to bypass watch floor\n")
+        check("H6: Watch alert/digest report kind cannot disable require_opened", code == 3 and any("reading-list or custom" in x for x in d["errors"]), d)
+        # v1.0.0: profile walls relaxed — Watch may opt into reading-list report kind explicitly, while alert/digest keeps opened-link floor
+        unopened_rl = _w(os.path.join(e.dir, "unopened-rl.md"), "- [unopened article](https://example.com/never-opened) — trying reading-list format\n")
         c_wl, d_wl, *_ = R("lint", "watch1", unopened_rl, "--kind", "reading-list")
-        c_wr, d_wr, *_ = R("report", "watch1", unopened_rl, "--kind", "reading-list", "--strict")
-        c_we, d_we, *_ = R("ext", "watch1", "set", 'report.kind="reading-list"')
-        check("v0.6.1 P0-1: Watch story cannot switch to reading-list via lint/report --kind or ext set",
-              c_wl != 0 and c_wr != 0 and c_we == 3 and "not allowed on a watch profile" in json.dumps(d_wl)
-              and "not allowed on a watch profile" in json.dumps(d_we), (d_wl, d_wr, d_we))
+        c_wa, d_wa, *_ = R("lint", "watch1", "watch one · alert\ntldr: test.\n\nwhat changed\n- item ([a](https://example.com/never-opened))\n\nwhy it matters to you: a.\n" if False else _w(os.path.join(e.dir, "unopened-alert.md"), "watch one · alert\ntldr: test.\n\nwhat changed\n- item ([a](https://example.com/never-opened))\n\nwhy it matters to you: a.\n"))
+        check("v1.0.0 report kind flexibility: reading-list kind works cleanly while alert kind enforces opened-link floor",
+              c_wl == 0 and c_wa == 3 and "not opened" in json.dumps(d_wa), (d_wl, d_wa))
 
         # ---- H7: quiet digest slot clears `due`, `list`/`status`/`orphans` detect ok, overdue & error_streak
         code, d, *_ = R("runlog", "free-bot", "--kind", "digest", "--result", "quiet")
@@ -434,15 +434,17 @@ def _v062_e2e_checks(check, Env, TK):
               s_ok == 0 and br_m2["schedule"]["cron"] == "45 8 * * *" and sb1 != 0 and sb2 != 0,
               f"{br_m2['schedule']} | {sb1e} | {sb2e}")
 
-        # 3. Watch description has no double period + explicit retirement.mode="retire"; watch refuses --report-kind reading-list
-        wb, _, _, _ = R("new", "w-bad-rk", "--title", "Bad Watch", "--mode", "event", "--profile", "watch",
+        # 3. Watch description has no double period + explicit retirement.mode="retire"; watch can choose --report-kind reading-list (v1.0.0)
+        wb, _, _, _ = R("new", "w-rl-rk", "--title", "RL Watch", "--mode", "scheduled", "--every-days", "1", "--profile", "watch",
                         "--report-kind", "reading-list", "--affects", "test.", extra=ex)
         wo, _, _, _ = R("new", "w-dot", "--title", "Dot Watch", "--mode", "event", "--profile", "watch", "--monitor",
                         "--affects", "Hits our workers deploys.", extra=ex)
         _, br_w, _, _ = R("brief", "w-dot", extra=ex)
         cfg_w = json.load(open(os.path.join(T, "w-dot", "tracker.json")))
-        check("v0.6.2 watch: rejects --report-kind reading-list, strips double period, persists retirement.mode=retire",
-              wb != 0 and wo == 0 and ".." not in br_w["description"]
+        cfg_wrl = json.load(open(os.path.join(T, "w-rl-rk", "tracker.json")))
+        check("v1.0.0 watch: accepts --report-kind reading-list, strips double period, persists retirement.mode=retire",
+              wb == 0 and cfg_wrl["extensions"]["report"]["kind"] == "reading-list"
+              and wo == 0 and ".." not in br_w["description"]
               and cfg_w.get("retirement", {}).get("mode") == "retire", br_w["description"])
 
         # 4. Custom bot: --report-kind reading-list, zero literal <kind> in brief, events exits 0 cleanly on monitor-free

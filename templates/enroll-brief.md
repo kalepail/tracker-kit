@@ -22,4 +22,4 @@ Enabled optional modules:
 {{interests_bullet}}Shadow runs (when `gate` returns `shadow: true`): schedule your shadow routine *before* any existing live routine so both see the same pre-send `sent.jsonl`; archive with `report --shadow --strict`, keep adopted `interests.md` read-only, log `runlog --result shadow` (including empty shadow days), and send the owner nothing.
 
 Reply to Glimcastor with one ready line once set up.
-Hard floor stays: no trading/orders/money moves, read-only on X, no secrets in chat.
+Hard floor stays: sourced links, no trading instructions/orders/money moves, read-only on X, no secrets in chat.

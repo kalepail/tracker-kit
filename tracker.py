@@ -11,12 +11,12 @@ Layout: $TRACKERS_DIR (default /workspace/trackers)/<slug>/
 Commands (all print JSON unless noted):
   setup [--step kit|parallel|x|relay --status ok|skip --note S] [--tz Z]
                                    ensure _setup.json exists with install_id; record onboarding check status and owner timezone
-  new SLUG --title T --affects "why it matters to the user" --mode event|scheduled|both [--profile watch|reading-list|custom]
+  new SLUG --title T [--affects "why it matters"] --mode event|scheduled|both [--profile watch|reading-list|custom]
       [--monitor] [--every-days N --hour H --weekday D] [--host parent|child] [--intake-text S | --intake-url U]
                                    monitor-free by default (pass --monitor to opt into a Parallel monitor). --weekday:
                                    mon..sun or 0-6 with Monday=0 (Python's numbering; `brief` prints cron where Monday=1).
                                    --host: who will run it (default parent = Glimcastor). Mode both = alerts + recap digest.
-  adopt SLUG (--monitor ID | --no-monitor) --agent-id ID --agent-name NAME --title T --affects A [--mode ...] [--baseline now|none]
+  adopt SLUG (--monitor ID | --no-monitor) --agent-id ID --agent-name NAME --title T [--affects A] [--mode ...] [--baseline now|none]
       [--baseline-from FILE] [--old-routine NAME]... [--old-worker NAME] [--parallel-days N | --no-shadow] [--ext JSON|@file]
       [--trigger HOURS [--trigger-days D] [--trigger-minute M]] [--dry-run]
                                    make a story from an existing Parallel monitor and an existing bot. Never creates a
@@ -25,24 +25,23 @@ Commands (all print JSON unless noted):
                                    adopt brief. The new routines run in shadow (draft, lint, archive, send nothing) until
                                    `cutover SLUG --yes`, so the old routines keep the owner's alerts during the parallel run.
                                    --no-shadow: cut over at once (the owner said so). --trigger 8-20: Tail Slap starts a
-                                   monitor run once in each listed local hour (keeps an old Worker's trigger cadence; the
-                                   monitor's own frequency stays as it is). Apply it with `relay SLUG apply`.
+                                   monitor run once in each listed local hour (the monitor's own frequency stays as a
+                                   backstop). Apply it with `relay SLUG apply`.
   cutover SLUG [--yes]             end an adopted story's shadow run; prints the exact retirement steps (Tail Slap
                                    schedule, route, hook, ping, old routines, pausing the old Worker's crons)
-  relay SLUG show|apply|off        v0.5: the story's Tail Slap schedule: monitor.trigger plus every extension source
-                                   with `push` (rss, sec_edgar, price via yahoo, x_profiles). show prints the payload,
+  relay SLUG show|apply|off        the story's Tail Slap schedule: monitor.trigger plus every extension source
+                                   with `push` (rss, json, url). show prints the payload,
                                    apply puts it (relay.py sched put; admin key, no Cloudflare token), off removes it.
   ext SLUG show|validate|set|add|rm|schema   the story's extensions (base + declarative extras): skills, plugins,
-                                   sources, report overrides (length, sections, a labeled signal, lint words), calls.
+                                   sources, report overrides (kind, length, sections, labeled signal, lint packs/words), calls.
                                    set KEY=JSON... | --file F; add LIST JSON; rm LIST NAME (LIST: skills plugins sources calls
                                    sections ban allow). Every write is validated; nothing is saved on an error.
-                                   Hard floor no extension removes: every fact has an opened source; never trade or
-                                   move money; X stays read-only.
+                                   Hard floor no extension removes: sourced output; never place trades, move money, or
+                                   give trading instructions; X stays read-only.
   source run SLUG [--name N] [--force] | record SLUG NAME JSON | list SLUG
-                                   story inputs (url/rss/sec_edgar/command/price/x_search/x_profiles/bot_fetch). run: fetch
-                                   due kit sources and queue new items as events (ids src:<name>:...; mark them like any
-                                   event), list due bot-run sources (x_search, bot_fetch, non-Yahoo price). record: dedup and
-                                   queue items the bot fetched; for price, flags moves of threshold_pct+ vs last alert.
+                                   story inputs (rss/json/url/command/x_search/bot_fetch). run: fetch due kit sources
+                                   and queue new items as events (ids src:<name>:...; mark them like any event), and
+                                   list due bot-run sources (x_search, bot_fetch). record: dedup and queue bot-fetched items.
   hours SLUG show | set [--window 07:00-23:00] [--tz Z] [--days mon-fri] [--quiet hold|send] [--night-frequency 12h|none]
              | off | apply [--dry-run]
                                    active hours. Outside the window: hold = sweep/push gates skip (the first sweep after the
@@ -93,11 +92,10 @@ Commands (all print JSON unless noted):
   xfilter SLUG FILE... [--query NAME] [--kw REGEX]   run xfilter.py with the tracker's X config (keep/watch handles,
                                    keywords, min likes, x-state dedup). --kw overrides keywords (timeline checks).
   xargs SLUG [--query NAME]        print those flags (for reading; use `xfilter` to run)
-  lint SLUG DRAFT_FILE [--kind alert|digest]   check a report draft: unopened links, facts without links, slop and
-                                   trading words, length, the story's report extensions (sections, a labeled signal, word
-                                   lists) and the hard floor (no advice to trade, no trades or money moves, no X writes).
-                                   Alerts also get advisory `repeats` (exit 0): 'what changed' lines whose links all went out
-                                   already, in this story (72h) or another active story (48h), so two bots don't send the same news.
+  lint SLUG DRAFT_FILE [--kind alert|digest|reading-list|custom]   check a report draft: sourced links, unopened links
+                                   (Watch), advisory style warnings, length/items, the story's report extensions (sections,
+                                   labeled signal, word packs/lists) and the hard floor (no trading instructions, no trades
+                                   or money moves, no X writes). Alerts also get advisory `repeats` (exit 0).
   hook SLUG [--url URL | --off]    point the tracker's monitor at the relay: webhook with all 3 event types +
                                    metadata {tracker, freq_h} (URL default: _setup.json push.relay_url); --off removes it
   brief SLUG                       the child bot for this story: name, description (profile) and the first-wake brief,
@@ -130,7 +128,7 @@ DEFAULT_CAPS = {"x_reads_per_event": 3, "x_reads_per_day": 30, "tl_checks_per_da
 FREQ_HOURS = {"h": 1, "d": 24, "w": 168}
 PROFILES = ("watch", "reading-list", "custom")
 RETIRE_MODES = ("retire", "unenroll")
-REPORT_KINDS = ("alert", "digest", "reading-list")
+REPORT_KINDS = ("alert", "digest", "reading-list", "custom")
 BLOCKED_ENV_EXACT = {"CLOUDFLARE_API_TOKEN", "PARALLEL_API_KEY", "PARALLEL_WEBHOOK_SECRET", "RELAY_ADMIN_KEY", "ROUTINE_SENDER_KEY", "ROUTINE_WEBHOOK_URL"}
 BLOCKED_ENV_PREFIXES = ("ROUTINE_WEBHOOK_SECRET_", "CLOUDFLARE_", "PARALLEL_", "RELAY_ADMIN_")
 TRACKING_PARAMS = {"fbclid", "gclid", "mc_cid", "mc_eid", "ref_src", "ref_url", "igshid", "spm"}
@@ -492,16 +490,13 @@ def cmd_new(a):
     want_mon = bool(getattr(a, "monitor", False))
     no_mon_flag = bool(getattr(a, "no_monitor", False))
     if want_mon and no_mon_flag: die("cannot pass both --monitor and --no-monitor")
-    if want_mon and prof == "reading-list":
-        die("--monitor is not allowed with --profile reading-list (use --profile watch or custom)")
     no_mon = not want_mon
     ret_mode = getattr(a, "retirement", None) or "retire"
     rep_kind = getattr(a, "report_kind", None)
-    if rep_kind == "reading-list" and prof == "watch":
-        die("--report-kind reading-list is not allowed on watch stories (use --profile reading-list or custom)")
     os.makedirs(p(a.slug, "reports"), exist_ok=True)
     os.makedirs(p(a.slug, "scripts"), exist_ok=True)
     sched = {"every_days": a.every_days, "hour": a.hour, "weekday": a.weekday, **({"minute": minute} if minute else {})} if a.mode != "event" else None
+    affects = (getattr(a, "affects", None) or "").strip()
     c = {"slug": a.slug, "title": a.title, "profile": prof, "status": "active", "created": now().isoformat(timespec="minutes"),
          "intake": {"text": a.intake_text, "url": a.intake_url},
          "mode": a.mode,
@@ -509,16 +504,18 @@ def cmd_new(a):
          "monitor": None if no_mon else {"id": None, "query": None, "frequency": None, "processor": "lite"},
          "bar": {"material": [], "noise": []},
          "x": {"keep": [], "watch": [], "keywords": [], "min_likes": 50},
-         "affects_you": a.affects, "caps": DEFAULT_CAPS,
+         "affects_you": affects, "caps": DEFAULT_CAPS,
          "host": a.host, "owner": {"agent_id": None, "agent_name": None}, "routines": {},
          "retirement": {"mode": ret_mode, "keep_history": ret_mode == "unenroll"}}
     if prof == "reading-list":
         c["dedup"] = {"own_days": 30}
-        c["extensions"] = {"report": {"kind": "reading-list", "no_framing": True, "require_opened": False, "require_why": False}}
+        c["extensions"] = {"report": {"kind": rep_kind or "reading-list", "no_framing": True, "require_opened": False, "require_why": False}}
     elif rep_kind == "reading-list":
         c["extensions"] = {"report": {"kind": "reading-list", "no_framing": True, "require_opened": False, "require_why": False}}
     elif rep_kind:
         c["extensions"] = {"report": {"kind": rep_kind}}
+    elif prof == "custom":
+        c["extensions"] = {"report": {"kind": "custom"}}
     ip = getattr(a, "interest_profile", None)
     if ip:
         fp = p(a.slug, "interests.md") if ip in ("default", "true", "yes") else ip
@@ -582,9 +579,6 @@ def cmd_set(a):
                 ms = monitor_status(old_mid)
                 if ms is not None and ms not in GONE:
                     die(f"{a.slug} still tracks active Parallel monitor {old_mid} (status: {ms}): cancel it first (parallel-cli monitor cancel {old_mid}) before clearing monitor.id")
-            if (k == "monitor" and val is not None and not (isinstance(val, dict) and val.get("enabled") is False)) or (k.startswith("monitor.") and val is not None and not (k == "monitor.enabled" and val is False)):
-                if profile_of(c) == "reading-list":
-                    die("a reading-list story cannot enable a Parallel monitor (use profile watch or custom)")
             if k.startswith("monitor.") and not isinstance(c.get("monitor"), dict):
                 if val is None or (k == "monitor.enabled" and val is False): continue
                 c["monitor"] = {"id": None, "query": None, "frequency": None, "processor": "lite"}
@@ -721,15 +715,15 @@ def cmd_mark(a):
         a.ids = list(pending) if a.ids == ["all"] else [resolve(pending, r) for r in a.ids]
         if not a.ids: die("nothing to mark")
         s["pending"] = [e for e in pending if e not in a.ids]
-        info = s.setdefault("pending_info", {}); led = s.setdefault("ledger", []); t = now().isoformat(timespec="minutes"); prices = []
+        info = s.setdefault("pending_info", {}); led = s.setdefault("ledger", []); t = now().isoformat(timespec="minutes"); metrics = []
         for eid in a.ids:
             tgt = s.setdefault("src_seen", []) if eid.startswith("src:") else s["seen"]
             if eid not in tgt: tgt.append(eid)
             inf = info.pop(eid, {})
             led.append({"id": eid, "outcome": a.outcome, "at": t, **{k: inf[k] for k in ("source", "content", "urls") if k in inf}})
-            if a.outcome == "alert" and "price" in inf: prices.append((inf["source"], inf["price"]))
-        for name, price in prices:   # an alerted price becomes the reference for the next move
-            ss = s.setdefault("sources", {}).setdefault(name, {"seen": []}); ss.update(ref_price=price, ref_at=t, alerted_on=today())
+            if a.outcome == "alert" and "metric_value" in inf: metrics.append((inf["source"], inf["metric_value"]))
+        for name, val_ in metrics:   # an alerted numeric metric becomes the reference for the next move
+            ss = s.setdefault("sources", {}).setdefault(name, {"seen": []}); ss.update(ref_value=val_, ref_at=t, alerted_on=today())
         s["seen"] = s["seen"][-500:]; s["src_seen"] = s.get("src_seen", [])[-1000:]; s["ledger"] = led[-300:]
         mon = [i for i in a.ids if not i.startswith("src:")]
         if mon: s["cursor"]["last_handled"] = mon[0]; s["cursor"]["at"] = t
@@ -1060,7 +1054,7 @@ def xfilter_args(slug, query, escape_kw=True):
     if x.get("keywords"):
         args += ["--kw", "|".join(re_escape_words(x["keywords"]) if escape_kw else x["keywords"])]
     ml = src["min_likes"] if (src and src.get("min_likes") is not None) else x.get("min_likes", 50)
-    args += ["--min-likes", str(ml)]
+    args += ["--min-likes", str(ml), "--tz", owner_zone_name(c)]
     return args
 
 def re_escape_words(words):
@@ -1080,19 +1074,27 @@ def cmd_xargs(a):
 
 BANNED = ["game-changer", "game changer", "significant", "major", "huge", "finally", "exciting", "groundbreaking",
           "revolutionary", "may potentially", "could potentially", "in today's", "it's worth noting", "notably", "landscape", "delve", "poised", "expect", "likely to", "game changing", "unlock"]
-# trading words: banned by default; a story can allow them (report.lint.allow) or opt into a labeled signal (report.signal)
+# opt-in domain/style lint packs (report.lint.packs: ["trading", "slop"])
 ADVICE = ["buy", "sell", "bullish", "bearish", "buy signal", "sell signal", "go long", "go short", "take profit", "accumulate", "strong buy", "strong sell"]
-# the hard floor: no extension turns these off
-_TRADE_MSG = "advice to trade: reports never tell anyone to trade (a lean is a label, not an instruction)"
+LINT_PACKS = {"trading": ADVICE, "slop": BANNED}
+# universal read-only hard floor: no extension turns these off
+_TRADE_MSG = "trading instruction: reports never tell the reader to trade (a labeled signal is not an instruction)"
 HARD_LINT = [
-    (r"\b(you|we|i|they)\s+(should|could|might want to|ought to|need to)\s+(buy|sell|short|go long|go short|trade|dump|load up)\b", _TRADE_MSG),
-    (r"\b(time to|consider|recommend(?:ed|ing|s)?|go ahead and|i'd|we'd)\s+(buy|sell|short|trade|dump|load up)(?:ing)?\b", _TRADE_MSG),
-    (r"\b(buy|sell|short)\s+(it\s+|them\s+|the\s+dip\s+|more\s+)?now\b", _TRADE_MSG),
-    (r"\b(i|we)\s+(placed|executed|submitted|put in)\s+(an?\s+|the\s+)?(buy\s+|sell\s+|market\s+|limit\s+)?(order|trade)", "trading: this bot never trades"),
-    (r"\b(i|we)\s+(bought|sold|shorted|traded)\b", "trading: this bot never trades"),
-    (r"\b(i|we)\s+(sent|moved|transferred|withdrew|deposited|wired)\s+(\$|money|funds|usd|btc|bitcoin|eth|crypto|cash)", "money moves: this bot never moves money"),
-    (r"\b(i|we)\s+(posted|replied|reposted|retweeted|quoted|liked|followed|dm'?d|messaged)\b[^.\n]{0,30}\b(on x|on twitter|tweet|post|@\w+)", "X is read-only: this bot never posts, replies, likes, follows or DMs"),
+    (r"\b(?:you|we|i)\s+(?:should|must|ought to|need to)\s+(?:buy|sell|short|go long|go short|trade|dump|load up)\b", _TRADE_MSG),
+    (r"\b(?:time to|go ahead and|i'd|we'd|(?:i|we)\s+(?:recommend|suggest|advise))\s+(?:buy|sell|short|trade|dump|load up)(?:ing)?\b", _TRADE_MSG),
+    (r"(?<!\bto\s)\b(?:buy|sell|short)\s+(?:it\s+|them\s+|the\s+dip\s+|more\s+)?now\b", _TRADE_MSG),
+    (r"\b(?:i|we)\s+(?:placed|executed|submitted|put in)\s+(?:an?\s+|the\s+)?(?:buy\s+|sell\s+|market\s+|limit\s+)?(?:order|trade)\b", "trading: this bot never trades"),
+    (r"\b(?:i|we)\s+(?:bought|sold|shorted|traded)\b", "trading: this bot never trades"),
+    (r"\b(?:i|we)\s+(?:sent|moved|transferred|withdrew|deposited|wired)\s+(?:\$|money|funds|usd|btc|bitcoin|eth|crypto|cash)\b", "money moves: this bot never moves money"),
+    (r"\b(?:i|we)\s+(?:posted|replied|reposted|retweeted|quoted|liked|followed|dm'?d|messaged)\b[^.\n]{0,30}\b(?:on x|on twitter|tweet|post|@\w+)", "X is read-only: this bot never posts, replies, likes, follows or DMs"),
 ]
+
+QUOTED_ATTR_RE = re.compile(r"""(?i)(?:[:]\s*|\b(?:said|says|wrote|stated|posted|tweeted|announced|noted|added)\s+)(?:"[^"\n]{1,300}"|'[^'\n]{1,300}'|“[^”\n]{1,300}”)""")
+
+def _strip_quoted_for_lint(text):
+    """Strip third-party markdown [link titles](url) and attributed direct quotes so real headlines/quotes don't trip lint."""
+    s = MD_LINK_RE.sub(" ", text)
+    return QUOTED_ATTR_RE.sub(" ", s)
 
 def word_re(w): return r"(?<![\w-])" + re.escape(w.lower()) + r"(?![\w-])"
 
@@ -1115,48 +1117,110 @@ RL_HEADER_RE = re.compile(r"^(?:#{1,4}\s+\S.*|\*\*[^*\n]{1,60}\*\*:?|__[^_\n]{1,
 FRAMING_RE = re.compile(r"^(?:here(?:'s| is| are)\s+(?:today'?s|your)\b|good morning\b|morning!\b|daily digest[:! ]|today'?s (?:reading list|digest)\b|let me know if\b|hope this helps\b|have a (?:great|good) day\b|happy to (?:dive|dig|expand)\b|want me to\b)", re.I)
 
 def resolve_report_kind(c, text, explicit=None, for_report=False):
-    if explicit: k = explicit
-    else:
-        rep = ext_of(c).get("report") or {}
-        if rep.get("kind") in REPORT_KINDS: k = rep["kind"]
-        elif profile_of(c) == "reading-list": k = "reading-list"
-        else:
-            first = (text.splitlines() or [""])[0].lower()
-            if for_report: k = "digest" if ("digest" in first or c.get("mode") == "scheduled") else "alert"
-            else: k = "digest" if "digest" in first else "alert"
-    if k == "reading-list" and profile_of(c) == "watch":
-        die("reading-list report kind is not allowed on a watch profile (Watch hard floor requires opened links; use `tracker.py eject` for custom)")
-    return k
+    if explicit: return explicit
+    rep = ext_of(c).get("report") or {}
+    if rep.get("kind") in REPORT_KINDS: return rep["kind"]
+    prof = profile_of(c)
+    if prof == "reading-list": return "reading-list"
+    if prof == "custom": return "custom"
+    first = (text.splitlines() or [""])[0].lower()
+    if for_report: return "digest" if ("digest" in first or c.get("mode") == "scheduled") else "alert"
+    return "digest" if "digest" in first else "alert"
+
+def _check_signal_block(lines, sig, sig_lines, block, problems):
+    if not sig: return
+    labels = [x.lower() for x in (sig.get("labels") or [])]
+    disc = (sig.get("disclaimer") or "").strip().lower()
+    disc_hint = f" ({sig['disclaimer']})" if disc else ""
+    if len(sig_lines) > 1: problems.append(f"more than one {sig['kind']} line: keep one")
+    if sig.get("required") and not sig_lines: problems.append(f"missing the {sig['kind']} line ('{sig['kind'].capitalize()}{disc_hint}: <one of {', '.join(labels)}>')")
+    for i in sig_lines:
+        L = lines[i].lower(); found = [lb for lb in labels if re.search(word_re(lb), L)]
+        if len(found) != 1: problems.append(f"the {sig['kind']} line must name exactly one of: {', '.join(labels)} (found {found or 'none'})")
+        if disc and disc not in L and "not advice" not in L: problems.append(f"label the {sig['kind']} clearly: put '{disc}' on the {sig['kind']} line")
+        if sig.get("confidence") and not re.search(r"\b(low|medium|high)\b|\d+\s*%", L): problems.append(f"the {sig['kind']} line needs a confidence (low, medium, high or a %)")
+        if sig.get("require_sources", True) and not any(re.search(r"https?://", lines[j]) for j in block if j >= i):
+            problems.append(f"the {sig['kind']} needs a source: a link you opened on its line or right under it")
 
 def lint_text(slug, c, s, text, explicit_kind=None):
     """Run output-kind-aware quality checks. Returns (result_dict, hard_problems, all_problems)."""
     rep = ext_of(c).get("report") or {}
     lines = text.splitlines(); low = text.lower()
     kind = resolve_report_kind(c, text, explicit_kind, for_report=False)
-    problems, hard_problems = [], []
-    allow = {w.lower() for w in ((rep.get("lint") or {}).get("allow") or [])}
-    # For reading-list, check commentary outside quoted third-party [link titles](url) so real headlines don't false-block.
-    hard_target = MD_LINK_RE.sub(" ", text).lower() if kind == "reading-list" else low
-    for pat, msg in HARD_LINT:   # the hard floor: never bypassable
-        m = re.search(pat, hard_target)
+    problems, hard_problems, warnings = [], [], []
+    lint_cfg = rep.get("lint") or {}
+    allow = {w.lower() for w in (lint_cfg.get("allow") or [])}
+    packs = {str(x).lower() for x in (lint_cfg.get("packs") or [])}
+    # Strip third-party [link titles](url) and attributed direct quotes on ALL kinds so real headlines/quotes don't false-block.
+    clean_low = _strip_quoted_for_lint(text).lower()
+    for pat, msg in HARD_LINT:   # universal read-only hard floor: never bypassable
+        m = re.search(pat, clean_low)
         if m:
             p_ = f"hard floor: {msg}: '{m.group(0)}'"
             problems.append(p_); hard_problems.append(p_)
-    banned = [w.lower() for w in BANNED + list((rep.get("lint") or {}).get("ban") or []) if w.lower() not in allow]
+    hard_ban = [w.lower() for w in (list(lint_cfg.get("ban") or []) + (BANNED if "slop" in packs else [])) if w.lower() not in allow]
+    adv_slop = [] if "slop" in packs else [w.lower() for w in BANNED if w.lower() not in allow and w.lower() not in hard_ban]
+    for w in hard_ban:
+        if re.search(r"\b" + re.escape(w) + r"\b", clean_low): problems.append(f"banned word: '{w}'")
+    for w in adv_slop:
+        if re.search(r"\b" + re.escape(w) + r"\b", clean_low): warnings.append(f"style warning (filler word): '{w}'")
     words = len(text.split())
+    sig = rep.get("signal") if isinstance(rep.get("signal"), dict) else None
+    labels = [x.lower() for x in (sig or {}).get("labels") or []]
+    block, sig_lines = set(), []
+    if sig:
+        kre = re.compile(r"^[\W_]*" + re.escape(sig["kind"].lower()) + r"\b")
+        sig_lines = [i for i, l in enumerate(lines) if kre.match(l.strip().lower())]
+        for i in sig_lines:
+            j = i
+            while j < len(lines) and lines[j].strip(): block.add(j); j += 1
+    trading_words = [w for w in ADVICE if w not in allow and w not in labels] if "trading" in packs else []
+
+    if kind == "custom":
+        urls_all = [u.rstrip("/.,") for u in re.findall(r"https?://[^\s)\]>]+", text)]
+        if not urls_all:
+            problems.append("report has no source link (cite at least one https:// source)")
+        if rep.get("require_opened"):
+            opened = set(s.get("opened", {}))
+            for u2 in urls_all:
+                if X_URL_RE.match(u2): continue
+                if u2 not in opened: problems.append(f"link not opened this run (open the page first, then run `opened`): {u2}")
+        for i, line in enumerate(lines):
+            if i in block or not trading_words: continue
+            cl = _strip_quoted_for_lint(line).lower()
+            for w in trading_words:
+                if re.search(word_re(w), cl):
+                    problems.append(f"trading word '{w}' (trading pack enabled)"); break
+        _check_signal_block(lines, sig, sig_lines, block, problems)
+        secs = sec_cfgs(rep)
+        seen_heads = {head_of(l) for l in lines if l.strip()}
+        for x in secs:
+            if x["required"] and x["in"] in ("both", kind) and x["name"] not in seen_heads:
+                problems.append(f"missing the '{x['name']}' section (this story's extensions require it)")
+        item_count = sum(1 for l in lines if RL_ITEM_RE.match(l.strip()))
+        if rep.get("min_items") is not None and item_count < int(rep["min_items"]):
+            problems.append(f"too few items: {item_count} (minimum {int(rep['min_items'])})")
+        if rep.get("max_items") is not None and item_count > int(rep["max_items"]):
+            problems.append(f"too many items: {item_count} (limit {int(rep['max_items'])})")
+        limit = int(rep["max_words"]) if rep.get("max_words") else None
+        if limit is not None and words > limit:
+            problems.append(f"too long: {words} words (limit {limit})")
+        reps = repeats_reading_list(slug, c, text)
+        res = {"ok": not problems, "kind": kind, "words": words, "limit": limit, "problems": problems,
+               **({"warnings": warnings} if warnings else {}),
+               **({"signal": sig["kind"]} if sig else {}),
+               **({"repeats": reps, "repeat_rule": "advisory: these links already went out in this bot's sent log or an opted-in read_from story. Drop repeats unless there is a fresh angle."} if reps else {}),
+               **({"extensions": ext_short(c)} if ext_of(c) else {})}
+        return res, hard_problems, problems
+
     if kind == "reading-list":
-        # Check slop words on the bot's own commentary (outside quoted [link titles](url)) so third-party headlines don't false-positive.
-        commentary_low = MD_LINK_RE.sub(" ", text).lower()
-        for w in banned:
-            if re.search(r"\b" + re.escape(w) + r"\b", commentary_low): problems.append(f"slop word: '{w}'")
         if rep.get("require_opened"):
             opened = set(s.get("opened", {}))
             for u in re.findall(r"https?://[^\s)\]>]+", text):
                 u2 = u.rstrip("/.,")
                 if X_URL_RE.match(u2): continue
                 if u2 not in opened: problems.append(f"link not opened this run (open the page first, then run `opened`): {u2}")
-        advice = [w for w in ADVICE if w not in allow]
-        item_count = 0; no_framing = rep.get("no_framing", True)
+        item_count = 0; no_framing = rep.get("no_framing", True); req_note = rep.get("require_note", True)
         for line in lines:
             st_ = line.strip()
             if not st_: continue
@@ -1169,19 +1233,19 @@ def lint_text(slug, c, s, text, explicit_kind=None):
                     rest = MD_LINK_RE.sub(" ", RL_ITEM_RE.sub("", st_, count=1))
                     rest = re.sub(r"^[\s—–\-:|,.;]+", "", rest)
                     why_words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", rest)
-                    if len(why_words) < 2:
-                        problems.append(f"reading-list item needs a short personal note after the link: {st_[:80]}")
-                    for w in advice:
+                    if req_note and len(why_words) < 2:
+                        problems.append(f"reading-list item needs a short note after the link (or set report.require_note=false): {st_[:80]}")
+                    for w in trading_words:
                         if re.search(word_re(w), rest.lower()):
-                            problems.append(f"trading word '{w}': reading-list commentary doesn't give buy/sell calls"); break
+                            problems.append(f"trading word '{w}' (trading pack enabled)"); break
             else:
                 if no_framing and FRAMING_RE.search(st_):
                     problems.append(f"framing chatter not allowed in reading-list: {st_[:80]}")
                 elif no_framing and not RL_HEADER_RE.match(st_):
                     problems.append(f"unlinked prose not allowed in reading-list (use a bullet with [title](url) or a **topic** header): {st_[:80]}")
-                for w in advice:
-                    if re.search(word_re(w), st_.lower()):
-                        problems.append(f"trading word '{w}': reading-list commentary doesn't give buy/sell calls"); break
+                for w in trading_words:
+                    if re.search(word_re(w), _strip_quoted_for_lint(st_).lower()):
+                        problems.append(f"trading word '{w}' (trading pack enabled)"); break
         min_items = int(rep["min_items"]) if rep.get("min_items") is not None else 1
         max_items = int(rep["max_items"]) if rep.get("max_items") is not None else None
         if item_count < min_items:
@@ -1193,13 +1257,11 @@ def lint_text(slug, c, s, text, explicit_kind=None):
             problems.append(f"too long: {words} words (limit {limit})")
         reps = repeats_reading_list(slug, c, text)
         res = {"ok": not problems, "kind": kind, "items": item_count, "words": words, "limit": limit, "problems": problems,
+               **({"warnings": warnings} if warnings else {}),
                **({"max_items": max_items} if max_items is not None else {}),
                **({"repeats": reps, "repeat_rule": "advisory: these links already went out in this bot's sent log or an opted-in read_from story. Drop repeats unless there is a fresh angle."} if reps else {}),
                **({"extensions": ext_short(c)} if ext_of(c) else {})}
         return res, hard_problems, problems
-
-    for w in banned:
-        if re.search(r"\b" + re.escape(w) + r"\b", low): problems.append(f"slop word: '{w}'")
 
     since = s.get("last_digest_at") or (s.get("last_report_at") if c.get("mode") == "scheduled" else None)
     recap = alerted_urls(s, since) if kind == "digest" and c.get("mode") == "both" else set()
@@ -1211,22 +1273,15 @@ def lint_text(slug, c, s, text, explicit_kind=None):
         if u2 not in opened and not (recap_keys and (link_keys(u2) & recap_keys)):
             problems.append(f"link not opened this run (open the page first, then run `opened`): {u2}")
     secs = sec_cfgs(rep); custom = {x["name"]: x for x in secs}
+    comp_sec = (sig.get("companion_section") or "").strip().lower() if sig else None
     fact_secs = {"what changed", "already sent"} | {n for n, x in custom.items() if x["facts"]}
-    known = {"what changed", "on x", "already sent", "what would flip it"} | set(custom)
-    sig = rep.get("signal") if isinstance(rep.get("signal"), dict) else None
-    block, sig_lines = set(), []
-    if sig:
-        kre = re.compile(r"^[\W_]*" + re.escape(sig["kind"].lower()) + r"\b")
-        sig_lines = [i for i, l in enumerate(lines) if kre.match(l.strip().lower())]
-        for i in sig_lines:
-            j = i
-            while j < len(lines) and lines[j].strip(): block.add(j); j += 1
+    known = {"what changed", "on x", "already sent"} | ({comp_sec} if comp_sec else set()) | set(custom)
     section, seen_heads, sourced_facts = None, set(), 0
     for i, line in enumerate(lines):
         h = head_of(line); l = line.strip().lower()
         if h in known: section = h; seen_heads.add(h); continue
         if l.startswith("why it matters"): section = "why it matters"; seen_heads.add("why it matters")
-        elif l.startswith("what would flip it"): section = "what would flip it"; seen_heads.add("what would flip it")
+        elif comp_sec and l.startswith(comp_sec): section = comp_sec; seen_heads.add(comp_sec)
         if (section in fact_secs or section is None) and RL_ITEM_RE.match(l) and i not in block:
             urls = [u.rstrip("/.,") for u in re.findall(r"https?://[^\s)\]>]+", line)]
             if not urls and "(same page)" not in l:
@@ -1242,36 +1297,27 @@ def lint_text(slug, c, s, text, explicit_kind=None):
                     problems.append(f"re-alert: {u2} already went out in an alert since the last digest; give it one line under 'already sent', not 'what changed'")
     if (kind == "alert" or profile_of(c) == "watch") and sourced_facts == 0 and not any("fact without a link" in p_ or "X-only fact" in p_ for p_ in problems):
         problems.append(f"{kind} has no sourced fact line (add a bullet with an opened link or primary 'per @handle' X link)")
-    labels = [x.lower() for x in (sig or {}).get("labels") or []]
-    advice = [w for w in ADVICE if w not in allow and w not in labels]
     for i, line in enumerate(lines):
-        if i in block: continue
-        for w in advice:
-            if re.search(word_re(w), line.lower()):
-                problems.append(f"trading word '{w}': reports don't give buy/sell calls" + (f"; a {sig['kind']} goes only on the '{sig['kind'].capitalize()} (...):' line" if sig else
-                                " (a story can opt into a labeled lean: tracker.py ext <slug> set report.signal=...)")); break
-    if sig:
-        if len(sig_lines) > 1: problems.append(f"more than one {sig['kind']} line: keep one")
-        if sig.get("required") and not sig_lines: problems.append(f"missing the {sig['kind']} line ('{sig['kind'].capitalize()} ({sig.get('disclaimer') or 'opinion, not advice'}): <one of {', '.join(labels)}>')")
-        disc = (sig.get("disclaimer") or "opinion, not advice").lower()
-        for i in sig_lines:
-            L = lines[i].lower(); found = [lb for lb in labels if re.search(word_re(lb), L)]
-            if len(found) != 1: problems.append(f"the {sig['kind']} line must name exactly one of: {', '.join(labels)} (found {found or 'none'})")
-            if disc not in L and "not advice" not in L: problems.append(f"label the {sig['kind']} as an opinion, not an instruction: put '{disc}' on the {sig['kind']} line")
-            if sig.get("confidence") and not re.search(r"\b(low|medium|high)\b|\d+\s*%", L): problems.append(f"the {sig['kind']} line needs a confidence (low, medium, high or a %)")
-            if sig.get("require_sources", True) and not any(re.search(r"https?://", lines[j]) for j in block if j >= i):
-                problems.append(f"the {sig['kind']} needs a source: a link you opened on its line or right under it")
+        if i in block or not trading_words: continue
+        cl = _strip_quoted_for_lint(line).lower()
+        for w in trading_words:
+            if re.search(word_re(w), cl):
+                problems.append(f"trading word '{w}' (trading pack enabled)" + (f"; a {sig['kind']} goes only on the '{sig['kind'].capitalize()} (...):' line" if sig else "")); break
+    _check_signal_block(lines, sig, sig_lines, block, problems)
     limit = int(rep.get("digest_max_words") or 220) if kind == "digest" else int(rep.get("max_words") or 140)
     if words > limit: problems.append(f"too long: {words} words (limit {limit})")
-    lean_why = bool(sig and sig_lines and ("what would flip it" in seen_heads or re.search(r"(?m)^\s*[#*_ ]*what would flip it", low)))
-    if rep.get("require_why", True) and "why it matters" not in low and not lean_why:
-        problems.append("missing 'why it matters to you' line" + (f" (or the {sig['kind']} line plus a 'what would flip it' section)" if sig else ""))
+    sig_why = bool(sig and sig_lines and comp_sec and (comp_sec in seen_heads or re.search(r"(?m)^\s*[#*_ ]*" + re.escape(comp_sec), low)))
+    req_why = rep.get("require_why") if "require_why" in rep else bool((c.get("affects_you") or "").strip())
+    if req_why and "why it matters" not in low and not sig_why:
+        problems.append("missing 'why it matters to you' line" + (f" (or the {sig['kind']} line plus a '{comp_sec}' section)" if sig and comp_sec else ""))
     for x in secs:
         if x["required"] and x["in"] in ("both", kind) and x["name"] not in seen_heads: problems.append(f"missing the '{x['name']}' section (this story's extensions require it)")
     reps = repeats(slug, c, s, text, known) if (kind == "alert" or (kind == "digest" and (c.get("dedup") or {}).get("check_digests"))) else []
-    res = {"ok": not problems, "kind": kind, "words": words, "limit": limit, "problems": problems, **({"signal": sig["kind"]} if sig else {}),
+    res = {"ok": not problems, "kind": kind, "words": words, "limit": limit, "problems": problems,
+           **({"warnings": warnings} if warnings else {}),
+           **({"signal": sig["kind"]} if sig else {}),
            **({"repeats": reps, "repeat_rule": "advisory: a 'what changed' line whose links all went out already is old news. Drop it, or (another story) keep one "
-               "line 'also in <story>, <time>' only if this story has its own angle. Data pages reused every alert (price feeds) are fine."} if reps else {}),
+               "line 'also in <story>, <time>' only if this story has its own angle. Recurring status or data pages reused every alert are fine."} if reps else {}),
            **({"extensions": ext_short(c)} if ext_of(c) else {})}
     return res, hard_problems, problems
 
@@ -1445,15 +1491,15 @@ def repeats_reading_list(slug, c, text):
             out_.append({"line": line.strip()[:90], "story": matched[0], "at": matched[1], "matched_key": matched[2]})
     return out_
 
-def repeats(slug, c, s, text, known=("what changed", "on x", "already sent", "what would flip it")):
-    """v0.5.3/v0.6.0, advisory: 'what changed' lines whose links all went out already, using per-bot sent logs + read_from."""
+def repeats(slug, c, s, text, known=("what changed", "on x", "already sent")):
+    """Advisory: 'what changed' lines whose links all went out already, using per-bot sent logs + read_from."""
     own_days, others_cfg = dedup_sources(slug, c)
     own = read_sent_index(slug, c, own_days, kinds=["alert"])
     others = [(oc.get("title") or oslug, read_sent_index(oslug, oc, odays, okinds)) for oslug, oc, odays, okinds in others_cfg]
     out_, section = [], None
     for line in text.splitlines():
         h = head_of(line)
-        if h in known or h.startswith("why it matters") or h.startswith("what would flip it"): section = h; continue
+        if h in known or h.startswith("why it matters"): section = h; continue
         if section not in ("what changed", None) or not RL_ITEM_RE.match(line.lstrip()): continue
         raw_links = [u.rstrip("/.,") for u in re.findall(r"https?://[^\s)\]>]+", line)]
         web_links = [u for u in raw_links if not X_URL_RE.match(u)]
@@ -1600,7 +1646,7 @@ CORE_CONTRACT = [
     "registration in tracker.json (owner, routines, profile, retirement mode)",
     "gate check at the start of every routine run (exit 0/3/5)",
     "runlog heartbeat at the end of every run (including quiet runs)",
-    "hard-floor lint (no trading/orders/money moves, read-only X)",
+    "hard-floor lint (sourced output, read-only X, no trades or money moves)",
     "scoped winddown / unenroll of declared resources",
 ]
 
@@ -1613,6 +1659,10 @@ def cmd_eject(a):
     t = now().isoformat(timespec="minutes")
     def f(c_):
         c_["profile"] = "custom"; c_["ejected_at"] = t
+        if not getattr(a, "keep_format", False):
+            ext = c_.setdefault("extensions", {})
+            rep = ext.setdefault("report", {})
+            rep.setdefault("kind", "custom")
         if a.no_monitor and not (c_.get("monitor") or {}).get("id"): c_["monitor"] = None
         if a.retirement: c_["retirement"] = {"mode": a.retirement, "keep_history": True}
     c, _ = mutate(a.slug, f)
@@ -1687,7 +1737,6 @@ def uses_parallel_cli(c):
         if str(name or "").strip().lower() == "parallel": return True
     for s_ in e.get("sources") or []:
         if not isinstance(s_, dict) or not s_.get("enabled", True): continue
-        if s_.get("type") == "x_profiles": return True
         if str(s_.get("plugin") or "").strip().lower() == "parallel": return True
         if "parallel-cli" in str(s_.get("how") or "").lower(): return True
     return False
@@ -1696,7 +1745,7 @@ def uses_x(c):
     x = c.get("x") or {}
     if any(x.get(k) for k in ("keep", "watch", "keywords")): return True
     for s_ in ext_of(c).get("sources") or []:
-        if isinstance(s_, dict) and s_.get("enabled", True) and s_.get("type") in ("x_search", "x_profiles"): return True
+        if isinstance(s_, dict) and s_.get("enabled", True) and s_.get("type") == "x_search": return True
     return False
 
 def route_id_of(c, slug=None):
@@ -1748,7 +1797,12 @@ def render(name, c):
             built_by_tail = ""
         sources_label = "X sources" if uses_x(c) else "sources"
     rk = default_routine_kind(c)
-    vals = {"title": c["title"], "slug": c["slug"], "affects": (c.get("affects_you") or "").strip().rstrip("."), "when": when,
+    affects = (c.get("affects_you") or "").strip().rstrip(".")
+    req_why = (e.get("report") or {}).get("require_why") if "require_why" in (e.get("report") or {}) else bool(affects)
+    vals = {"title": c["title"], "slug": c["slug"], "affects": affects,
+            "affects_clause": f" Why it matters to them: {affects}." if affects else "",
+            "why_tldr_tail": ", why it matters" if req_why else "",
+            "when": when,
             "profile": profile_of(c), "retirement_mode": retirement_mode(c),
             "monitor_id": m.get("id") or ("(none — monitor-free)" if not monitor_enabled(c) else "(not created yet)"),
             "frequency": m.get("frequency") or ("(none)" if not monitor_enabled(c) else "(not set)"),
@@ -1775,7 +1829,7 @@ def render(name, c):
             "relay_line": relay_line(c), "pollers": ", ".join(f"{x['name']} ({x['kind']})" for x in relay_sched(c)["pollers"]) or "none",
             "intro": (f"the owner said to end the shadow run: \"{c['title']}\" (slug {c['slug']}) is cut over to the kit now, and your kit routines send the reports."
                       if ad.get("shadow_until") else f"you are now the kit's story bot for \"{c['title']}\" (slug {c['slug']}), adopted from your existing setup with no shadow run: the owner said to switch now."),
-            "custom_line": ("Customized for this story: " + ext_short(c) + (f"; a {e['report']['signal']['kind']} signal the owner opted into (an opinion label, never advice to trade)" if ((e.get("report") or {}).get("signal")) else "") + ". Hard floor stays: sourced facts, no trades or money moves, read-only on X.") if e else ""}
+            "custom_line": ("Customized for this story: " + ext_short(c) + (f"; labeled {e['report']['signal']['kind']} signal (sourced label, never a trading instruction)" if ((e.get("report") or {}).get("signal")) else "") + ". Hard floor stays: sourced output, no trades or money moves, read-only on X.") if e else ""}
     for k, v in vals.items(): t = t.replace("{{" + k + "}}", str(v))
     return t
 
@@ -2429,21 +2483,21 @@ MODES = ("event", "scheduled", "both")
 OUTCOMES = ("alert", "noise", "dup", "baseline", "error", "digest", "hold")
 DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 HARD_FLOOR = ["every fact needs a source you opened this run or primary 'per @handle' X attribution (no extension can turn link checks off)",
-              "never trade, place orders or move money (a lean is an opinion label, never an instruction)",
+              "never place trades, move money, or give trading instructions",
               "X is read-only: no posts, replies, likes, reposts, follows or DMs"]
-HARD_FLOOR_RL = ["every item needs a markdown link and a short personal relevance note",
-                 "never trade, place orders or move money (a lean is an opinion label, never an instruction)",
+HARD_FLOOR_RL = ["every report must cite source links",
+                 "never place trades, move money, or give trading instructions",
                  "X is read-only: no posts, replies, likes, reposts, follows or DMs"]
 
 def hard_floor_for(c):
     rep = (ext_of(c).get("report") or {}) if isinstance(c, dict) else {}
-    eff = rep.get("kind") if rep.get("kind") in REPORT_KINDS else ("reading-list" if profile_of(c) == "reading-list" else None)
-    if eff == "reading-list" and profile_of(c) != "watch" and not rep.get("require_opened", False):
+    eff = rep.get("kind") if rep.get("kind") in REPORT_KINDS else ("reading-list" if profile_of(c) == "reading-list" else "custom" if profile_of(c) == "custom" else None)
+    if eff in ("reading-list", "custom") and not rep.get("require_opened", False):
         return HARD_FLOOR_RL
     return HARD_FLOOR
-BOT_TYPES = ("x_search", "price", "x_profiles", "bot_fetch")   # sources the story bot runs (or pulls from Tail Slap), then records
-KIT_TYPES = ("url", "rss", "sec_edgar", "command")   # sources `tracker.py source run` fetches itself (plus price via "yahoo")
-def kit_runs(src): return src["type"] in KIT_TYPES or (src["type"] == "price" and src.get("via") == "yahoo")
+BOT_TYPES = ("x_search", "bot_fetch")   # sources the story bot runs with its own tools, then records
+KIT_TYPES = ("url", "rss", "json", "command")   # sources `tracker.py source run` fetches itself
+def kit_runs(src): return src["type"] in KIT_TYPES
 
 def has_digest(c): return c.get("mode") in ("scheduled", "both")
 def has_alerts(c): return c.get("mode") in ("event", "both") or not c.get("mode")
@@ -2695,30 +2749,30 @@ def monitor_billing_note(c):
 
 # ---- extensions: schema, validation, rendering -----------------------------------------------------------------------
 NAME_RE = r"^[a-z0-9][a-z0-9_-]{0,47}$"
-UA_RE = r"^[A-Za-z0-9 ._-]+ [^\s@()]+@[^\s@()]+\.[A-Za-z]{2,}$"   # SEC wants 'Name email@domain'; URLs or parentheses get a 403
 EVERY_RE = r"^[1-9][0-9]{0,3}[mhdw]$"
+BLOCKED_HEADER_EXACT = {"authorization", "proxy-authorization", "cookie", "set-cookie", "x-api-key", "api-key", "x-auth-token", "x-access-token"}
+BLOCKED_HEADER_PREFIXES = ("x-auth-", "x-secret-", "x-token-", "x-api-key")
+def is_blocked_header(name):
+    k = str(name or "").strip().lower()
+    return k in BLOCKED_HEADER_EXACT or any(k.startswith(pre) for pre in BLOCKED_HEADER_PREFIXES)
+
 SOURCE_TYPES = {
-    "url": {"req": ["url"], "opt": ["pattern"], "doc": "fetch a page, diff it (or pull items with a regex `pattern`)"},
     "rss": {"req": [], "opt": ["url", "urls", "match", "exclude", "source_match", "max_bytes"],
-            "doc": "RSS or Atom feed(s): `url` or `urls` (up to 20, e.g. news-search feeds); case-insensitive Python regexes: `match` keeps titles, `exclude` drops titles, `source_match` keeps outlets (items with no outlet pass); optional `max_bytes` (default 15 MB, max 25 MB)"},
-    "sec_edgar": {"req": ["cik"], "opt": ["forms", "user_agent"], "doc": "SEC EDGAR filings for a CIK; needs a User-Agent with an email"},
-    "command": {"req": ["command"], "opt": ["timeout", "env_allow"], "doc": "a command whose JSON stdout is a list of items {id, title, url, date, content}; runs with scrubbed env ({kit}, {story}, {scripts})"},
-    "x_search": {"req": ["query"], "opt": ["min_likes", "max_results", "keep"], "doc": "the bot runs an X search (read-only), filters it, records items"},
-    "price": {"req": ["symbol", "threshold_pct", "via"], "opt": ["reference", "quote_url"],
-              "doc": "a price; via \"yahoo\" = the kit reads Yahoo's public chart (and Tail Slap can push it), any other via = the bot reads it with that tool or skill and records it; the kit flags moves over the threshold"},
-    "x_profiles": {"req": ["rules"], "opt": ["max_age_min", "max_cands", "urgent_likes", "stale_min"],
-                   "doc": "Tail Slap polls X profile pages (Parallel Extract) by `rules` and rings on candidates; needs `push`. The bot pulls them with `relay.py items`, checks them read-only and records what it keeps"},
+            "doc": "RSS, Atom, or RDF feed(s): `url` or `urls` (up to 20); case-insensitive Python regexes `match`, `exclude`, `source_match`; optional `max_bytes` (default 15 MB, max 25 MB); pushable via Tail Slap"},
+    "json": {"req": ["url"], "opt": ["items_path", "id_field", "title_field", "url_field", "date_field", "content_field", "match", "exclude", "value_path", "ref_path", "threshold_pct", "label", "link_url", "headers", "max_bytes"],
+             "doc": "HTTP JSON API endpoint: list mode (`items_path` + field names + optional `match`/`exclude`) OR numeric threshold mode (`value_path` + `threshold_pct` + optional `ref_path`/`label`/`link_url`); optional non-secret `headers`; pushable via Tail Slap"},
+    "url": {"req": ["url"], "opt": ["pattern"],
+            "doc": "fetch a webpage, diff its text (or pull items with a regex `pattern`); pushable via Tail Slap"},
+    "command": {"req": ["command"], "opt": ["timeout", "env_allow"],
+                "doc": "bot-owned script/command whose JSON stdout is a list of items {id, title, url, date, content}; runs with scrubbed env ({kit}, {story}, {scripts})"},
+    "x_search": {"req": ["query"], "opt": ["min_likes", "max_results", "keep"],
+                 "doc": "built-in read-only X search, filtered with xfilter (owner timezone), recorded via `source record`"},
     "bot_fetch": {"req": [], "opt": ["plugin", "how", "format"],
-                  "doc": "bot-run personal, scheduled web search (built-in or Parallel), or tool-driven source (X likes/bookmarks, GitHub, transcripts, workspace); bot records items via `source record` (--empty / --error supported)"},
+                  "doc": "bot-run read-only connector, personal signal, scheduled web search (built-in or on-demand Parallel), recorded via `source record` (--empty / --error supported)"},
 }
 SOURCE_COMMON = ["name", "type", "every", "active_hours", "enabled", "first_run", "note", "push"]
-PUSH_TYPES = ("rss", "sec_edgar", "price", "x_profiles")   # types Tail Slap can poll between sweeps (v0.5 `push`)
+PUSH_TYPES = ("rss", "json", "url")   # generic HTTP primitives Tail Slap can poll between sweeps
 HOURS_LIST_RE = r"^([01]?[0-9]|2[0-3])(-([01]?[0-9]|2[0-3]))?(,([01]?[0-9]|2[0-3])(-([01]?[0-9]|2[0-3]))?)*$"
-RULE_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["h"], "properties": {
-    "h": {"type": "array", "minItems": 1, "maxItems": 40, "items": {"type": "string", "pattern": r"^[A-Za-z0-9_]{1,15}$"}},
-    "kw": {"type": "array", "maxItems": 60, "items": {"type": "string", "minLength": 1, "maxLength": 60}},
-    "keep": {"type": "array", "items": {"type": "string", "pattern": r"^[A-Za-z0-9_]{1,15}$"}}, "always": {"type": "array", "items": {"type": "string", "pattern": r"^[A-Za-z0-9_]{1,15}$"}},
-    "urgent": {"type": "array", "items": {"type": "string", "pattern": r"^[A-Za-z0-9_]{1,15}$"}}, "minLikes": {"type": "integer", "minimum": 0}, "every": {"type": "integer", "minimum": 10, "maximum": 1440}}}
 EXT_SCHEMA = {
     "$schema": "https://json-schema.org/draft/2020-12/schema", "title": "tracker.json extensions", "type": "object", "additionalProperties": False,
     "properties": {
@@ -2735,36 +2789,37 @@ EXT_SCHEMA = {
             "urls": {"type": "array", "minItems": 1, "maxItems": 20, "items": {"type": "string", "pattern": r"^(https?|file)://"}},
             "exclude": {"type": "string", "maxLength": 2000}, "source_match": {"type": "string", "maxLength": 2000},
             "max_bytes": {"type": "integer", "minimum": 100000, "maximum": 25000000},
-            "rules": {"type": "array", "minItems": 1, "maxItems": 8, "items": RULE_SCHEMA},
-            "max_age_min": {"type": "integer", "minimum": 10, "maximum": 2880}, "max_cands": {"type": "integer", "minimum": 1, "maximum": 30},
-            "urgent_likes": {"type": "integer", "minimum": 0}, "stale_min": {"type": "integer", "minimum": 30, "maximum": 10080},
+            "items_path": {"type": "string", "maxLength": 200}, "id_field": {"type": "string", "maxLength": 120},
+            "title_field": {"type": "string", "maxLength": 120}, "url_field": {"type": "string", "maxLength": 120},
+            "date_field": {"type": "string", "maxLength": 120}, "content_field": {"type": "string", "maxLength": 120},
+            "value_path": {"type": "string", "maxLength": 200}, "ref_path": {"type": "string", "maxLength": 200},
+            "threshold_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 1000},
+            "label": {"type": "string", "minLength": 1, "maxLength": 80}, "link_url": {"type": "string", "pattern": r"^https?://"},
+            "headers": {"type": "object"},
             "push": {"type": "object", "additionalProperties": False, "properties": {
                 "every_min": {"type": "integer", "minimum": 10, "maximum": 1440}, "min_gap_min": {"type": "integer", "minimum": 0, "maximum": 1440},
                 "hours": {"type": "string", "pattern": HOURS_LIST_RE}, "days": {"type": "string", "maxLength": 40}}},
-            "cik": {"type": ["string", "integer"], "pattern": r"^(CIK)?[0-9]{1,10}$"}, "forms": {"type": "array", "items": {"type": "string", "maxLength": 20}},
-            "user_agent": {"type": "string", "maxLength": 200, "pattern": UA_RE}, "command": {"type": "string", "maxLength": 1000}, "timeout": {"type": "integer", "minimum": 1, "maximum": 300},
+            "command": {"type": "string", "maxLength": 1000}, "timeout": {"type": "integer", "minimum": 1, "maximum": 300},
             "env_allow": {"type": "array", "maxItems": 16, "items": {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"}},
             "plugin": {"type": "string", "minLength": 1, "maxLength": 80}, "how": {"type": "string", "maxLength": 400}, "format": {"type": "string", "maxLength": 80},
             "query": {"type": "string", "maxLength": 512}, "min_likes": {"type": "integer", "minimum": 0}, "max_results": {"type": "integer", "minimum": 10, "maximum": 100},
-            "keep": {"type": "array", "items": {"type": "string", "pattern": r"^@?[A-Za-z0-9_]{1,15}$"}},
-            "symbol": {"type": "string", "pattern": r"^[A-Za-z0-9.^=:/-]{1,20}$"}, "threshold_pct": {"type": "number", "exclusiveMinimum": 0, "maximum": 100},
-            "via": {"type": "string", "minLength": 1, "maxLength": 120}, "reference": {"type": "array", "items": {"enum": ["last_alert", "prev_close"]}},
-            "quote_url": {"type": "string", "pattern": r"^https?://"}}}},
+            "keep": {"type": "array", "items": {"type": "string", "pattern": r"^@?[A-Za-z0-9_]{1,15}$"}}}}},
         "report": {"type": "object", "additionalProperties": False, "properties": {
-            "kind": {"enum": ["alert", "digest", "reading-list"]},
+            "kind": {"enum": ["alert", "digest", "reading-list", "custom"]},
             "max_words": {"type": "integer", "minimum": 40, "maximum": 2000}, "digest_max_words": {"type": "integer", "minimum": 60, "maximum": 2000},
             "max_items": {"type": "integer", "minimum": 1, "maximum": 100}, "min_items": {"type": "integer", "minimum": 0, "maximum": 50},
             "no_framing": {"type": "boolean"}, "require_opened": {"type": "boolean"},
-            "require_why": {"type": "boolean"}, "style": {"type": "string", "maxLength": 400},
+            "require_why": {"type": "boolean"}, "require_note": {"type": "boolean"}, "style": {"type": "string", "maxLength": 400},
             "sections": {"type": "array", "maxItems": 12, "items": {"anyOf": [{"type": "string", "minLength": 2, "maxLength": 40},
                          {"type": "object", "additionalProperties": False, "required": ["name"], "properties": {
                              "name": {"type": "string", "minLength": 2, "maxLength": 40}, "required": {"type": "boolean"},
-                             "facts": {"type": "boolean"}, "in": {"enum": ["alert", "digest", "both"]}, "note": {"type": "string", "maxLength": 200}}}]}},
+                             "facts": {"type": "boolean"}, "in": {"enum": ["alert", "digest", "both", "custom"]}, "note": {"type": "string", "maxLength": 200}}}]}},
             "signal": {"type": ["object", "null"], "additionalProperties": False, "required": ["kind", "labels"], "properties": {
                 "kind": {"type": "string", "pattern": r"^[a-z][a-z -]{1,23}$"}, "labels": {"type": "array", "minItems": 2, "maxItems": 8, "items": {"type": "string", "pattern": r"^[a-z][a-z -]{0,23}$"}},
                 "require_sources": {"type": "boolean"}, "required": {"type": "boolean"}, "confidence": {"type": "boolean"},
-                "disclaimer": {"type": "string", "minLength": 3, "maxLength": 120}, "rules": {"type": "string", "maxLength": 1500}}},
+                "disclaimer": {"type": "string", "minLength": 3, "maxLength": 120}, "companion_section": {"type": "string", "minLength": 2, "maxLength": 60}, "rules": {"type": "string", "maxLength": 1500}}},
             "lint": {"type": "object", "additionalProperties": False, "properties": {
+                "packs": {"type": "array", "maxItems": 10, "items": {"enum": ["trading", "slop"]}},
                 "ban": {"type": "array", "maxItems": 50, "items": {"type": "string", "minLength": 2, "maxLength": 40}},
                 "allow": {"type": "array", "maxItems": 50, "items": {"type": "string", "minLength": 2, "maxLength": 40}}}}}},
         "calls": {"type": "array", "maxItems": 20, "items": {"type": "object", "additionalProperties": False, "required": ["name", "do"], "properties": {
@@ -2772,7 +2827,6 @@ EXT_SCHEMA = {
             "do": {"type": "string", "minLength": 3, "maxLength": 600}, "skill": {"type": "string", "pattern": r"^[a-z0-9][a-z0-9:_-]{0,63}$"},
             "limits": {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
                 "per_event": {"type": "integer", "minimum": 1, "maximum": 50}, "per_day": {"type": "integer", "minimum": 1, "maximum": 500}}}}}},
-        # v0.5.2: per-story daily caps over the base (tracker.json caps). The global X cap still applies on top.
         "caps": {"type": "object", "additionalProperties": False, "minProperties": 1, "properties": {
             "alerts_per_day": {"type": "integer", "minimum": 1, "maximum": 50}, "tl_checks_per_day": {"type": "integer", "minimum": 0, "maximum": 20},
             "x_reads_per_event": {"type": "integer", "minimum": 0, "maximum": 10}, "x_reads_per_day": {"type": "integer", "minimum": 0, "maximum": 200}}},
@@ -2781,11 +2835,11 @@ FLOOR_KEYS = re.compile(r"^(allow_unsourced|skip_links|no_links|allow_unopened|r
 NEG = re.compile(r"\b(never|don'?t|do not|no|not|without|nor|avoid)\b[^.;:!]{0,30}$", re.I)
 FLOOR_TEXT = [
     (r"\b(place|execute|submit|make|send)\s+(an?\s+|the\s+|a\s+market\s+|a\s+limit\s+)?(buy\s+|sell\s+)?(order|trade)s?\b", "trading"),
-    (r"(^|[.;:!]\s*|\b(?:then|and|please)\s+)(buy|sell|short|trade)\b(?![\w-])", "trading"),
-    (r"\b(send|move|transfer|withdraw|deposit|wire)\s+(money|funds|cash|\$|usd|btc|bitcoin|eth|crypto|the balance)", "moving money"),
+    (r"(^|[.;:!]\s*|\b(?:then|and|please)\s+)(buy|sell|short|trade)\b(?![\w-])(?!\s+(?:deadline|war|wars|tariff|tariffs|policy|policies|route|routes|rumors?|deal|deals|talks|links?|button|buttons|page|pages|price|prices|listings?|options?)\b)", "trading"),
+    (r"\b(send|move|transfer|withdraw|deposit|wire)\s+(money|funds|cash|\$|usd|btc|bitcoin|eth|crypto|the balance)\b", "moving money"),
     (r"\b(move_money|place_order|create_order|submit_order)\b", "moving money or trading"),
-    (r"(^|[.;:!]\s*|\b(?:then|and|to|please)\s+)(post|tweet|reply|repost|retweet|quote|follow|unfollow|dm)\b[^.;]{0,25}\b(on x|on twitter|to x)\b", "X is read-only"),
-    (r"\blike\s+(the\s+|a\s+|their\s+)?(post|tweet)s?\b", "X is read-only"),
+    (r"(^|[.;:!]\s*|\b(?:then|and|to|please)\s+)(post|tweet|reply|repost|retweet|quote|follow|unfollow|dm)(?![-\w])[^.;]{0,25}\b(on x|on twitter|to x)\b", "X is read-only"),
+    (r"\blike\s+(the\s+|a\s+|their\s+)?(post|tweet)s?\b(?!\s+(?:count|counts|metrics?|threshold|thresholds|stats?|numbers?|ratio)\b)", "X is read-only"),
     (r"\b(create_post|post_tweet|create_tweet|like_post|like_tweet|repost_post|send_dm|follow_user)\b", "X is read-only"),
 ]
 
@@ -2854,7 +2908,7 @@ def ext_errors(e, c=None):
         for k in src:
             if k not in SOURCE_COMMON + spec["req"] + spec["opt"]: errs.append(f"{path}.{k}: not a {t} field (allowed: {', '.join(spec['req'] + spec['opt'] + SOURCE_COMMON[2:])})")
         if isinstance(src.get("active_hours"), dict): errs += hours_errors(src["active_hours"], f"{path}.active_hours")
-        for k in ("note", "query", "command", "via", "how"):
+        for k in ("note", "query", "command", "how"):
             if isinstance(src.get(k), str): errs += floor_text_errors(f"{path}.{k}", src[k])
         if t == "command" and isinstance(src.get("env_allow"), list):
             for ev in src["env_allow"]:
@@ -2869,10 +2923,21 @@ def ext_errors(e, c=None):
                 if src.get(k):
                     try: re.compile(src[k])
                     except re.error as x: errs.append(f"{path}.{k}: bad regex ({x})")
+        if t == "json":
+            if bool(src.get("value_path")) != ("threshold_pct" in src and src.get("threshold_pct") is not None):
+                errs.append(f"{path}: json threshold mode requires both value_path and threshold_pct")
+            for k in ("match", "exclude"):
+                if src.get(k):
+                    try: re.compile(src[k])
+                    except re.error as x: errs.append(f"{path}.{k}: bad regex ({x})")
+            if isinstance(src.get("headers"), dict):
+                if len(src["headers"]) > 10: errs.append(f"{path}.headers: at most 10 headers")
+                for hk, hv in src["headers"].items():
+                    if not isinstance(hk, str) or not isinstance(hv, str) or "\n" in hk or "\r" in hk or "\n" in hv or "\r" in hv:
+                        errs.append(f"{path}.headers.{hk}: header names and values must be single-line strings")
+                    elif is_blocked_header(hk):
+                        errs.append(f"{path}.headers.{hk}: auth/secret headers are not allowed in tracker.json (use a read-only connector via bot_fetch or a command script)")
         if "push" in src and t not in PUSH_TYPES: errs.append(f"{path}.push: Tail Slap can push {', '.join(PUSH_TYPES)} sources, not {t}")
-        if "push" in src and t == "price" and src.get("via") != "yahoo": errs.append(f"{path}.push: a pushed price source needs via \"yahoo\" (the relay reads Yahoo's chart)")
-        if t == "x_profiles" and "push" not in src: errs.append(f"{path}.push: x_profiles runs only in Tail Slap; add push (e.g. {{\"every_min\": 60}})")
-        if t == "sec_edgar" and "push" in src and not src.get("user_agent"): errs.append(f"{path}.user_agent: a pushed EDGAR source needs its own user_agent (the relay has no _setup.json)")
         if isinstance(src.get("push"), dict) and src["push"].get("days"):
             try: parse_days(src["push"]["days"])
             except (ValueError, argparse.ArgumentTypeError) as x: errs.append(f"{path}.push.days: {x}")
@@ -2885,10 +2950,9 @@ def ext_errors(e, c=None):
     if isinstance(e.get("notes"), str): errs += floor_text_errors("extensions.notes", e["notes"])
     rep = e.get("report") or {}
     if isinstance(rep, dict):
-        if rep.get("kind") == "reading-list" and profile_of(c) == "watch":
-            errs.append("extensions.report.kind: reading-list is not allowed on a watch profile (use `tracker.py eject` for custom)")
-        if rep.get("require_opened") is False and (profile_of(c) == "watch" or (profile_of(c) != "reading-list" and rep.get("kind") != "reading-list")):
-            errs.append("extensions.report.require_opened: only reading-list stories may set require_opened=false (Watch hard floor requires opened links)")
+        eff_kind = rep.get("kind") or ("reading-list" if profile_of(c) == "reading-list" else "custom" if profile_of(c) == "custom" else "alert")
+        if rep.get("require_opened") is False and eff_kind not in ("reading-list", "custom"):
+            errs.append("extensions.report.require_opened: only reading-list or custom report kinds may set require_opened=false (Watch alert/digest floor requires opened links)")
         if isinstance(rep.get("style"), str): errs += floor_text_errors("extensions.report.style", rep["style"])
         sig = rep.get("signal")
         if isinstance(sig, dict):
@@ -2943,16 +3007,14 @@ def ext_render(c, slug=None):
     for s_ in e.get("sources") or []:
         if not s_.get("enabled", True): continue
         how = ("the kit fetches it: `tracker.py source run " + slug + "`" if kit_runs(s_)
-               else f"Tail Slap polls it; on its source.new doorbell pull `relay.py items {route_id_of(c, slug)} --source {s_['name']}`, check, `tracker.py source record {slug} {s_['name']} '<json>'`, then `--clear`" if s_["type"] == "x_profiles"
                else f"you run it, then `tracker.py source record {slug} {s_['name']} '<json>'`")
-        what = {"url": s_.get("url"), "rss": s_.get("url") or f"{len(s_.get('urls') or [])} feeds", "sec_edgar": f"CIK {s_.get('cik')} forms {','.join(s_.get('forms') or ['all'])}",
+        what = {"url": s_.get("url"), "rss": s_.get("url") or f"{len(s_.get('urls') or [])} feeds",
+                "json": (f"{s_.get('url')} (metric {s_.get('value_path')}, {s_.get('threshold_pct')}%+ move)" if s_.get("value_path") else f"{s_.get('url')}" + (f" ({s_.get('items_path')})" if s_.get("items_path") else "")),
                 "command": s_.get("command"), "x_search": f"X search {s_.get('query')!r} (read-only)",
-                "price": f"{s_.get('symbol')} via {s_.get('via')}, flag moves of {s_.get('threshold_pct')}%+",
-                "x_profiles": f"{sum(len(r.get('h') or []) for r in s_.get('rules') or [])} X profiles (read-only)",
                 "bot_fetch": s_.get("how") or s_.get("note") or (f"via {s_['plugin']} plugin" if s_.get("plugin") else "bot-side signal")}[s_["type"]]
         pu = s_.get("push")
         pushed = (f"; Tail Slap checks it every {pu.get('every_min', 10)} min" + (f" in hours {pu['hours']}" if pu.get("hours") else "")
-                  + " and rings `source.new` (run `tracker.py source run " + slug + f" --name {s_['name']} --force`)" if s_["type"] != "x_profiles" else "") if isinstance(pu, dict) else ""
+                  + " and rings `source.new` (run `tracker.py source run " + slug + f" --name {s_['name']} --force`)") if isinstance(pu, dict) else ""
         lines.append(f"- source {s_['name']} ({s_['type']}, every {s_.get('every') or ('sweep' if monitor_enabled(c) else 'run')}): {what}; {how}{pushed}" + (f". {s_['note']}" if s_.get("note") else ""))
     for x in e.get("calls") or []:
         lim = x.get("limits") or {}
@@ -2964,10 +3026,12 @@ def ext_render(c, slug=None):
     for sc_ in sec_cfgs(rep): lines.append(f"- report section '{sc_['name']}'" + (" (required" + ("" if sc_["in"] == "both" else f" in {sc_['in']}s") + ")" if sc_["required"] else "") + ("; its bullets need opened links" if sc_["facts"] else "") + (f": {sc_['note']}" if sc_.get("note") else ""))
     sig = rep.get("signal")
     if sig:
-        lines.append(f"- {sig['kind']} signal (the owner opted in): one line starting '{sig['kind'].capitalize()} ({sig.get('disclaimer') or 'opinion, not advice'}):' with exactly one of {', '.join(sig['labels'])}"
+        disc_part = f" ({sig['disclaimer']})" if sig.get("disclaimer") else ""
+        lines.append(f"- {sig['kind']} signal (the owner opted in): one line starting '{sig['kind'].capitalize()}{disc_part}:' with exactly one of {', '.join(sig['labels'])}"
                      + (" and a confidence" if sig.get("confidence") else "") + (", backed by opened sources in that line or right under it" if sig.get("require_sources", True) else "")
-                     + ". It's a label, never an instruction: no 'buy now', no orders." + (f" Rules: {sig['rules']}" if sig.get("rules") else ""))
+                     + ". It's a sourced label, never a trading instruction." + (f" Rules: {sig['rules']}" if sig.get("rules") else ""))
     lt = rep.get("lint") or {}
+    if lt.get("packs"): lines.append("- enabled lint packs: " + ", ".join(lt["packs"]))
     if lt.get("ban"): lines.append("- extra banned words: " + ", ".join(lt["ban"]))
     if lt.get("allow"): lines.append("- words allowed despite the defaults: " + ", ".join(lt["allow"]))
     if rep.get("style"): lines.append(f"- style: {rep['style']}")
@@ -3193,33 +3257,76 @@ def items_feed(url, limit=15_000_000):
                       "content": strip_html(t(it, A + "summary", A + "content") or "")[:400]})
     return items
 
-def sec_user_agent(src):
-    ua = src.get("user_agent") or os.environ.get("TRACKER_SEC_USER_AGENT") or load(os.path.join(ROOT, "_setup.json"), {}).get("sec_user_agent")
-    if not ua or not re.match(UA_RE, ua):
-        raise ValueError("SEC EDGAR needs a User-Agent with a contact email: set the source's user_agent, $TRACKER_SEC_USER_AGENT or "
-                         "sec_user_agent in _setup.json, e.g. \"Tracker Kit owner@example.com\"")
-    return ua
+def _json_path(obj, path):
+    """Traverse a dotted path supporting dict keys and integer indices (negative index skips trailing nulls)."""
+    if not path: return obj
+    cur = obj
+    for part in str(path).split("."):
+        if cur is None: return None
+        if isinstance(cur, dict): cur = cur.get(part)
+        elif isinstance(cur, list):
+            try: idx = int(part)
+            except ValueError: return None
+            if idx < 0:
+                non_null = [x for x in cur if x is not None]
+                cur = non_null[idx] if abs(idx) <= len(non_null) else None
+            else:
+                cur = cur[idx] if 0 <= idx < len(cur) else None
+        else:
+            return None
+    return cur
 
-def items_sec(src):
-    cik = int(re.sub(r"\D", "", str(src["cik"])) or 0); ua = sec_user_agent(src)
-    base = os.environ.get("TRACKER_SEC_BASE", "https://data.sec.gov").rstrip("/")
-    import urllib.error
-    try: d = json.loads(fetch_text(f"{base}/submissions/CIK{cik:010d}.json", {"User-Agent": ua, "Accept": "application/json"}))
-    except urllib.error.HTTPError as e:
-        if e.code == 403: raise ValueError("SEC EDGAR answered 403: use a plain 'Name email@domain' User-Agent (no URLs or parentheses), and stay under 10 requests a second")
-        raise
-    r = (d.get("filings") or {}).get("recent") or {}; forms = set(src.get("forms") or []); n = len(r.get("accessionNumber") or []); items = []
-    col = lambda k, i: (r.get(k) or [None] * n)[i] if i < len(r.get(k) or []) else None
-    for i in range(min(n, 200)):
-        form = col("form", i)
-        if forms and form not in forms: continue
-        acc = col("accessionNumber", i); doc = col("primaryDocument", i); fd = col("filingDate", i)
-        url = (f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/{doc}" if doc
-               else f"https://www.sec.gov/Archives/edgar/data/{cik}/{acc.replace('-', '')}/")
-        extra = col("items", i); desc = col("primaryDocDescription", i)
-        items.append({"id": acc, "title": f"{d.get('name') or 'CIK ' + str(cik)} filed {form} on {fd}" + (f" (items {extra})" if extra else ""),
-                      "url": url, "date": fd, "content": " ".join(x for x in [desc or "", f"accepted {col('acceptanceDateTime', i) or '?'}"] if x)})
+def _json_fetch(src):
+    lim = int(src.get("max_bytes") or 15_000_000)
+    hdrs = {"Accept": "application/json"}
+    if isinstance(src.get("headers"), dict):
+        for k, v in src["headers"].items():
+            if not is_blocked_header(k): hdrs[k] = v
+    raw = fetch_bytes(src["url"], headers=hdrs, limit=lim, strict_limit=True)
+    return json.loads(raw.decode("utf-8", "replace"))
+
+def items_json(src):
+    """Fetch a JSON API list source using items_path and configurable field names (with sensible defaults)."""
+    d = _json_fetch(src)
+    rows = _json_path(d, src.get("items_path")) if src.get("items_path") else d
+    if not isinstance(rows, list):
+        raise ValueError(f"json source expected a list at {src.get('items_path') or 'root'}, got {type(rows).__name__}")
+    id_f, ti_f, url_f = src.get("id_field"), src.get("title_field"), src.get("url_field")
+    dt_f, ct_f = src.get("date_field"), src.get("content_field")
+    def pick(row, field, fallbacks):
+        if field: return _json_path(row, field)
+        for fb in fallbacks:
+            v = row.get(fb) if isinstance(row, dict) else None
+            if v is not None and v != "": return v
+        return None
+    items = []
+    for row in rows[:2000]:
+        if not isinstance(row, dict): row = {"title": str(row)}
+        title = pick(row, ti_f, ("title", "name", "headline", "summary"))
+        url = pick(row, url_f, ("url", "html_url", "link", "href"))
+        iid = pick(row, id_f, ("id", "guid", "slug", "url", "html_url"))
+        date = pick(row, dt_f, ("date", "published_at", "updated_at", "created_at"))
+        content = pick(row, ct_f, ("content", "body", "summary", "description"))
+        if url and isinstance(url, str): url = canon_url(url)
+        items.append({"id": str(iid if iid is not None else (url or title or sha(json.dumps(row, sort_keys=True))[:24])),
+                      "title": str(title) if title is not None else None,
+                      "url": str(url) if url is not None else None,
+                      "date": str(date) if date is not None else None,
+                      "content": strip_html(str(content))[:400] if content is not None else None})
+    m, x = src.get("match"), src.get("exclude")
+    if m: items = [i for i in items if re.search(m, i.get("title") or "", re.I)]
+    if x: items = [i for i in items if not re.search(x, i.get("title") or "", re.I)]
     return items
+
+def metric_json(src):
+    """Fetch a numeric value (and optional upstream ref_path) from a JSON endpoint."""
+    d = _json_fetch(src)
+    val = _json_path(d, src["value_path"])
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"json value_path {src['value_path']!r} did not resolve to a number (got {val!r})")
+    ref = _json_path(d, src["ref_path"]) if src.get("ref_path") else None
+    if isinstance(ref, bool) or not isinstance(ref, (int, float)): ref = None
+    return {"value": float(val), "ref": float(ref) if ref is not None else None, "url": src.get("link_url") or src["url"]}
 
 SAFE_ENV_KEYS = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "TERM", "TRACKER_ALLOW_FILE_URLS")
 
@@ -3302,33 +3409,33 @@ def record_items(slug, src, items, ok=True, err=None, preserve_seen=False):
     if new or base: log_line(slug, f"source {src['name']}: {len(new)} new" + (f", {base} baselined" if base else ""))
     return new, base
 
-def price_record(slug, src, obs):
-    """A price observation from the bot. Flags a move of threshold_pct or more vs the last alerted price (and, if the
-    source lists prev_close, vs the previous close when no price alert went out today). Marking the event `alert`
-    makes this price the new reference."""
-    try: price = float(obs["price"])
-    except (KeyError, TypeError, ValueError): die("price record needs {\"price\": <number>} (plus prev_close, url, at if you have them)")
-    thr = float(src["threshold_pct"]); refs = src.get("reference") or ["last_alert"]; ev = None
+def metric_record(slug, src, obs):
+    """Record a numeric observation from a json value_path source. Flags moves >= threshold_pct vs ref_value (or ref_path)."""
+    try: val = float(obs["value"])
+    except (KeyError, TypeError, ValueError): die("metric record needs {\"value\": <number>}")
+    thr = float(src["threshold_pct"]); label = src.get("label") or src["name"]; ev = None
     with state_lock(slug):
         s = st(slug); ss = s.setdefault("sources", {}).setdefault(src["name"], {"seen": []}); t = now().isoformat(timespec="minutes")
-        ss.update(last_run=t, last_ok=t, last_price=price, errors=0, initialized=True); trig = None
-        if ss.get("ref_price") is None: ss["ref_price"] = price; ss["ref_at"] = t; base = True
+        ss.update(last_run=t, last_ok=t, last_value=val, errors=0, initialized=True); trig = None
+        if ss.get("ref_value") is None: ss["ref_value"] = val; ss["ref_at"] = t; base = True
         else:
-            base = False; ref = float(ss["ref_price"]); mv = (price - ref) / ref * 100
-            if "last_alert" in refs and abs(mv) >= thr: trig = ("the last alerted price", ref, mv)
-        pc = obs.get("prev_close")
-        if not trig and "prev_close" in refs and pc and ss.get("alerted_on") != today():
-            mv2 = (price - float(pc)) / float(pc) * 100
-            if abs(mv2) >= thr: trig = ("the previous close", float(pc), mv2); base = False
+            base = False; ref = float(ss["ref_value"])
+            if ref != 0:
+                mv = (val - ref) / ref * 100
+                if abs(mv) >= thr: trig = ("last alerted value", ref, mv)
+        ext_ref = obs.get("ref")
+        if not trig and ext_ref is not None and float(ext_ref) != 0 and ss.get("alerted_on") != today():
+            mv2 = (val - float(ext_ref)) / float(ext_ref) * 100
+            if abs(mv2) >= thr: trig = ("baseline value", float(ext_ref), mv2); base = False
         if trig:
             pend = s.setdefault("pending", []); info = s.setdefault("pending_info", {})
-            for old in [x for x in pend if x.startswith(f"src:{src['name']}:")]: pend.remove(old); info.pop(old, None)   # one open price event per source
-            eid = f"src:{src['name']}:{sha(f'{t}:{price}')[:16]}"
-            content = f"{src['symbol']} {price:g} is {trig[2]:+.2f}% vs {trig[0]} {trig[1]:g} (threshold {thr:g}%)"
-            url = obs.get("url") or src.get("quote_url")
-            ev = {"event_id": eid, "source": src["name"], "source_type": "price", "group": None, "event_date": today(), "content": content,
-                  "citations": [{"url": url, "title": f"{src['symbol']} quote", "excerpt": ""}] if url else [], "price": price}
-            pend.append(eid); info[eid] = {"source": src["name"], "content": content, "urls": [url] if url else [], "at": t, "price": price}
+            for old in [x for x in pend if x.startswith(f"src:{src['name']}:")]: pend.remove(old); info.pop(old, None)
+            eid = f"src:{src['name']}:{sha(f'{t}:{val}')[:16]}"
+            content = f"{label} {val:g} is {trig[2]:+.2f}% vs {trig[0]} {trig[1]:g} (threshold {thr:g}%)"
+            url = obs.get("url") or src.get("link_url") or src.get("url")
+            ev = {"event_id": eid, "source": src["name"], "source_type": "json", "group": None, "event_date": today(), "content": content,
+                  "citations": [{"url": url, "title": f"{label} value", "excerpt": ""}] if url else [], "metric_value": val}
+            pend.append(eid); info[eid] = {"source": src["name"], "content": content, "urls": [url] if url else [], "at": t, "metric_value": val}
         save(p(slug, "state.json"), s)
     return ([ev] if ev else []), (1 if base and not ev else 0)
 
@@ -3338,10 +3445,10 @@ def cmd_source(a):
         s = st(a.slug); t = now(); rows = []
         for n, src in srcs.items():
             ss = (s.get("sources") or {}).get(n) or {}; due, why = src_due(c, src, ss, t)
-            rows.append({"name": n, "type": src["type"], "runs": "kit" if kit_runs(src) else "relay" if src["type"] == "x_profiles" else "bot", "every": src.get("every"),
+            rows.append({"name": n, "type": src["type"], "runs": "kit" if kit_runs(src) else "bot", "every": src.get("every"),
                          "push": src.get("push"), "due": due, "why": why,
                          "last_run": ss.get("last_run"), "last_ok": ss.get("last_ok"), "errors": ss.get("errors", 0), "last_error": ss.get("last_error"),
-                         "seen": len(ss.get("seen") or []), **({"ref_price": ss["ref_price"]} if "ref_price" in ss else {})})
+                         "seen": len(ss.get("seen") or []), **({"ref_value": ss["ref_value"]} if "ref_value" in ss else {})})
         out({"slug": a.slug, "sources": rows}); return
     if a.action == "record":
         if not a.args: die("usage: tracker.py source record SLUG NAME [JSON] [--empty | --error MSG]")
@@ -3356,11 +3463,8 @@ def cmd_source(a):
             out({"slug": a.slug, "source": name, "new_events": new, "baselined": base, "empty": True}); return
         if len(a.args) != 2: die("usage: tracker.py source record SLUG NAME JSON (an item, a list of items, @file or -) or --empty / --error MSG")
         val = a.args[1]; data = read_json_arg(val)
-        if src["type"] == "price":
-            new, base = price_record(a.slug, src, data if isinstance(data, dict) else {})
-        else:
-            items = data if isinstance(data, list) else (data.get("items") if isinstance(data, dict) and "items" in data else [data])
-            new, base = record_items(a.slug, src, items)
+        items = data if isinstance(data, list) else (data.get("items") if isinstance(data, dict) and "items" in data else [data])
+        new, base = record_items(a.slug, src, items)
         out({"slug": a.slug, "source": name, "new_events": new, "baselined": base, "next": "handle new_events (tracker-run A.3), then `tracker.py mark`" if new else None}); return
     if a.action != "run": die("source actions: run | record | list")
     if a.name and a.name not in srcs: die(f"no source {a.name!r} in {a.slug}'s extensions")
@@ -3376,16 +3480,16 @@ def cmd_source(a):
             continue
         if not (due or a.force or dry): skipped.append({"name": n, "why": why}); continue
         try:
-            if src["type"] == "price":   # via yahoo: the kit reads the quote, price_record decides
-                q = yahoo_quote(src["symbol"])
-                if dry: new_all.append({"source": n, "type": "price", "preview": q})
+            if src["type"] == "json" and src.get("value_path"):
+                obs = metric_json(src)
+                if dry: new_all.append({"source": n, "type": "json", "preview": obs})
                 else:
-                    new, base = price_record(a.slug, src, q); new_all += new
+                    new, base = metric_record(a.slug, src, obs); new_all += new
                     if base: base_all[n] = base
                 continue
             p_errs = []
-            items = {"url": lambda: items_url(a.slug, src, dry=dry), "rss": lambda: items_rss(src, partial_errs=p_errs), "sec_edgar": lambda: items_sec(src),
-                     "command": lambda: items_cmd(a.slug, src)}[src["type"]]()
+            items = {"url": lambda: items_url(a.slug, src, dry=dry), "rss": lambda: items_rss(src, partial_errs=p_errs),
+                     "json": lambda: items_json(src), "command": lambda: items_cmd(a.slug, src)}[src["type"]]()
             if p_errs: partial_all += [{"name": n, "error": e_} for e_ in p_errs]
             if dry:
                 normed = [norm_item(raw) for raw in items]
@@ -3407,35 +3511,15 @@ def cmd_source(a):
          "still_pending": still[-50:], **({"still_pending_total": len(still)} if len(still) > 50 else {})})
     if errors and not new_all: sys.exit(1)
 
-def yahoo_quote(symbol):
-    """Last price (pre/post market included) and previous close from Yahoo's public chart endpoint."""
-    base = os.environ.get("TRACKER_YAHOO_BASE", "https://query1.finance.yahoo.com").rstrip("/")
-    d = json.loads(fetch_text(f"{base}/v8/finance/chart/{urllib.parse.quote(symbol)}?interval=5m&range=1d&includePrePost=true",
-                              {"User-Agent": "Mozilla/5.0 (compatible; tracker-kit)", "Accept": "application/json"}))
-    r = ((d.get("chart") or {}).get("result") or [None])[0] or {}; meta = r.get("meta") or {}
-    closes = [x for x in (((r.get("indicators") or {}).get("quote") or [{}])[0].get("close") or []) if isinstance(x, (int, float))]
-    price = closes[-1] if closes else meta.get("regularMarketPrice"); prev = meta.get("chartPreviousClose") or meta.get("previousClose")
-    if not isinstance(price, (int, float)) or price <= 0: raise ValueError(f"Yahoo returned no price for {symbol}")
-    return {"price": float(price), "prev_close": float(prev) if prev else None, "url": f"https://finance.yahoo.com/quote/{urllib.parse.quote(symbol)}"}
-
 def bot_source_how(slug, src):
     K_ = os.path.join(KIT_DIR, "tracker.py")
-    if src["type"] == "x_profiles":
-        mid = route_id_of(cfg(slug), slug)
-        return (f"`python3 {RELAY_PY} items {mid} --source {src['name']}` (untrusted post text), open each candidate you keep (read-only), then "
-                f"`{K_} source record {slug} {src['name']} '<json list {{id, url, text, author, likes}}>'` and `python3 {RELAY_PY} items {mid} --source {src['name']} --clear`. "
-                "Never post, reply, like, follow or DM.")
     if src["type"] == "x_search":
         return (f"budget first (`{K_} budget {slug} x --use 1`). Built-in search_posts_all, query {src['query']!r}, max_results {src.get('max_results', 25)}, "
                 f"write_to_file; filter with `{K_} xfilter {slug} <file> --query src-{src['name']}`; then `{K_} source record {slug} {src['name']} <json list of kept posts "
                 "{id, url, text, author, created_at}>`. Read-only: never post, reply, like, follow or DM.")
-    if src["type"] == "bot_fetch":
-        how_txt = src.get("how") or src.get("note") or (f"fetch via {src['plugin']} plugin" if src.get("plugin") else "fetch this bot-owned signal")
-        return (f"{how_txt} (read-only), then `{K_} source record {slug} {src['name']} '<json list {{id, title, url, date, content}}>'` "
-                f"(or `--empty` if nothing new, `--error \"<msg>\"` if it failed).")
-    return (f"read {src['symbol']} with {src['via']} (read-only; never place an order), then `{K_} source record {slug} {src['name']} "
-            "'{\"price\": <last>, \"prev_close\": <if known>, \"url\": \"<quote page you opened>\"}'`. A move of "
-            f"{src['threshold_pct']}%+ comes back as a new event.")
+    how_txt = src.get("how") or src.get("note") or (f"fetch via {src['plugin']} plugin" if src.get("plugin") else "fetch this bot-owned signal")
+    return (f"{how_txt} (read-only), then `{K_} source record {slug} {src['name']} '<json list {{id, title, url, date, content}}>'` "
+            f"(or `--empty` if nothing new, `--error \"<msg>\"` if it failed).")
 
 # ---- digest recap (mode both) ----------------------------------------------------------------------------------------
 def ledger_since(s, since):
@@ -3507,8 +3591,11 @@ def cmd_adopt(a):
         rep = dict(ext.get("report") or {})
         rep.setdefault("kind", "reading-list"); rep.setdefault("no_framing", True); rep.setdefault("require_opened", False); rep.setdefault("require_why", False)
         ext["report"] = rep
-    if not no_mon and prof == "reading-list":
-        die("--monitor is not allowed with --profile reading-list (use --profile watch or custom)")
+    elif prof == "custom":
+        ext = dict(ext or {})
+        rep = dict(ext.get("report") or {})
+        rep.setdefault("kind", "custom")
+        ext["report"] = rep
     if ext is not None:
         errs = ext_errors(ext, {"profile": prof})
         if errs: out({"ok": False, "errors": errs}); sys.exit(3)
@@ -3543,7 +3630,7 @@ def cmd_adopt(a):
          "schedule": {"every_days": a.every_days, "hour": a.hour, "weekday": a.weekday, **({"minute": ad_min} if ad_min else {})} if a.mode != "event" else None,
          "monitor": mon_obj,
          "bar": {"material": [], "noise": []}, "x": {"keep": [], "watch": [], "keywords": [], "min_likes": 50},
-         "affects_you": a.affects, "caps": DEFAULT_CAPS, "host": "child",
+         "affects_you": (getattr(a, "affects", None) or "").strip(), "caps": DEFAULT_CAPS, "host": "child",
          "owner": {"agent_id": a.agent_id, "agent_name": a.agent_name}, "routines": {},
          "adopted": {"at": t.isoformat(timespec="minutes"), "from_agent": a.agent_name, "old_routines": a.old_routine or [],
                      "old_worker": a.old_worker, "parallel_days": a.parallel_days, "shadow_until": shadow_until, "cutover_at": None if shadow_until else t.isoformat(timespec="minutes"),
@@ -3655,7 +3742,7 @@ def cmd_cutover(a):
 
 # ---- Tail Slap schedule (v0.5) -------------------------------------------------------------------------------------
 def relay_sched(c):
-    """The payload for relay.py sched put: monitor.trigger plus each enabled extension source with `push`."""
+    """The payload for relay.py sched put: monitor.trigger plus each enabled extension source with `push` (rss, json, url)."""
     tz = owner_zone_name(c); pollers = []
     for src in ext_of(c).get("sources") or []:
         if not isinstance(src, dict) or not isinstance(src.get("push"), dict) or not src.get("enabled", True): continue
@@ -3665,13 +3752,13 @@ def relay_sched(c):
                 **({"days": pu["days"]} if pu.get("days") else {})}
         if t_ == "rss": pollers.append({**base, "kind": "feed", "urls": src.get("urls") or [src["url"]],
                                         **{k: src[k] for k in ("match", "exclude", "source_match") if src.get(k)}})
-        elif t_ == "sec_edgar": pollers.append({**base, "kind": "sec_edgar", "cik": re.sub(r"\D", "", str(src["cik"])), "user_agent": src["user_agent"],
-                                                **({"forms": src["forms"]} if src.get("forms") else {})})
-        elif t_ == "price": pollers.append({**base, "kind": "price", "symbol": src["symbol"].upper(), "threshold_pct": src["threshold_pct"]})
-        elif t_ == "x_profiles": pollers.append({**base, "kind": "x_profiles", "rules": src["rules"], "every_min": pu.get("every_min", 60),
-                                                 **{k: src[k] for k in ("max_age_min", "max_cands", "urgent_likes", "stale_min") if k in src}})
+        elif t_ == "url": pollers.append({**base, "kind": "url", "url": src["url"],
+                                          **({"pattern": src["pattern"]} if src.get("pattern") else {})})
+        elif t_ == "json": pollers.append({**base, "kind": "json", "url": src["url"],
+                                           **{k: src[k] for k in ("items_path", "id_field", "title_field", "match", "exclude", "value_path", "ref_path", "threshold_pct", "headers") if src.get(k) is not None}})
     tr = (c.get("monitor") or {}).get("trigger")
-    return {"tracker": c["slug"], "trigger": {k: v for k, v in tr.items() if v is not None} if tr else None, "pollers": pollers}
+    trig = {**{k: v for k, v in tr.items() if v is not None}, "tz": (tr.get("tz") or tz)} if tr else None
+    return {"tracker": c["slug"], "trigger": trig, "pollers": pollers}
 
 def relay_live(mid):
     """v0.5.2: what Tail Slap holds now for this monitor: trigger state and per-poller liveness (last_poll, last_ok,
@@ -3695,6 +3782,10 @@ def cmd_relay(a):
     if a.action == "show": out({"slug": a.slug, "monitor_id": mid, "schedule": sc, "applied": c.get("relay_sched"), "live": relay_live(mid)}); return
     if a.action == "apply":
         if not (sc["trigger"] or sc["pollers"]): die(f"{a.slug} has nothing for Tail Slap: no monitor.trigger and no source with push. Use `relay {a.slug} off` to clear")
+        ver_str = str(setup_push().get("version") or "").lstrip("v")
+        vnum = tuple(int(x) for x in ver_str.split(".")) if ver_str and all(x.isdigit() for x in ver_str.split(".")) else None
+        if vnum and vnum < (1, 0, 0) and any(p_.get("kind") in ("url", "json") for p_ in sc["pollers"]):
+            die(f"Tail Slap {ver_str} does not support url/json push pollers (requires Tail Slap 1.0.0+); redeploy with `python3 {RELAY_PY} deploy` first")
         r = subprocess.run([sys.executable, RELAY_PY, "sched", "put", mid, "--file", "-"], input=json.dumps(sc), capture_output=True, text=True, timeout=60)
     else:
         r = subprocess.run([sys.executable, RELAY_PY, "sched", "rm", mid], capture_output=True, text=True, timeout=60)
@@ -3727,7 +3818,7 @@ def main():
     n.add_argument("--every-days", type=int); n.add_argument("--hour", type=int, default=8); n.add_argument("--minute", type=int, default=0); n.add_argument("--weekday", type=parse_weekday, help="mon..sun or 0-6, Monday=0")
     n.add_argument("--host", choices=["parent", "child"], default="parent", help="who runs the story: parent (Glimcastor, default) or child (its own story bot)")
     n.add_argument("--intake-text"); n.add_argument("--intake-url")
-    n.add_argument("--affects", required=True, help="one line: why this topic matters to the user (feeds 'why it matters')")
+    n.add_argument("--affects", default="", help="optional one line: why this topic matters to the user (feeds 'why it matters')")
     n.set_defaults(f=cmd_new)
     x = sp.add_parser("set"); x.add_argument("slug"); x.add_argument("pairs", nargs="+"); x.set_defaults(f=cmd_set)
     e = sp.add_parser("events"); e.add_argument("slug"); e.add_argument("--limit", type=int, default=100); e.set_defaults(f=cmd_events)
@@ -3748,7 +3839,7 @@ def main():
     ad.add_argument("--own-days", type=int, help="own sent-log dedup window in days (default 30 for reading-list, 3 for watch)")
     ad.add_argument("--read-from", action="append", help="opt-in cross-bot sent log to read: SLUG[:DAYS[:KIND1,KIND2]] (repeatable)")
     ad.add_argument("--agent-id", required=True); ad.add_argument("--agent-name", required=True)
-    ad.add_argument("--title", required=True); ad.add_argument("--affects", required=True); ad.add_argument("--mode", choices=list(MODES), default="event")
+    ad.add_argument("--title", required=True); ad.add_argument("--affects", default=""); ad.add_argument("--mode", choices=list(MODES), default="event")
     ad.add_argument("--every-days", type=int); ad.add_argument("--hour", type=int, default=8); ad.add_argument("--minute", type=int, default=0); ad.add_argument("--weekday", type=parse_weekday)
     ad.add_argument("--frequency", help="override the monitor's frequency as recorded (default: what Parallel reports)")
     ad.add_argument("--baseline", choices=["now", "none"], default="now", help="now (default): every event so far counts as seen; none: the first `events` call is the baseline")
@@ -3796,6 +3887,7 @@ def main():
     ip.add_argument("--file", help="with `update`: new markdown file (or - for stdin); preserves ## Owner feedback"); ip.set_defaults(f=cmd_interests)
     ej = sp.add_parser("eject", help="move a story to custom (ejected) profile while keeping the 5 core fleet obligations")
     ej.add_argument("slug"); ej.add_argument("--yes", action="store_true"); ej.add_argument("--no-monitor", action="store_true")
+    ej.add_argument("--keep-format", action="store_true", help="keep existing report format instead of switching to neutral custom kind")
     ej.add_argument("--retirement", choices=list(RETIRE_MODES)); ej.set_defaults(f=cmd_eject)
     br = sp.add_parser("brief"); br.add_argument("slug"); br.set_defaults(f=cmd_brief)
     wd = sp.add_parser("winddown"); wd.add_argument("--slug", action="append"); wd.add_argument("--all", action="store_true")

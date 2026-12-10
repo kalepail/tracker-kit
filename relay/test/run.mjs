@@ -214,15 +214,14 @@ await assert.rejects(mod.staleCheck({ DEDUP }, Date.now()), /missing/); ok("cron
   await assert.rejects(mod.staleCheck(pMissing, Date.now()), /missing/);
   ok("poller-only mode: still fails loud when delivery credentials are missing");
 
-  // sched_put guards: trigger refused in poller-only; x_profiles refused without PARALLEL_API_KEY
+  // sched_put guards: trigger refused in poller-only; unknown legacy poller kinds rejected
   [s, b] = await run(A({ op: "sched_put", monitor_id: "monitor_t1", sched: { tracker: "t1", trigger: { hours: "8" } } }), { ...penv, PARALLEL_API_KEY: "pk_x" });
   assert.equal(s, 409); assert.match(b.error, /full mode/);
-  const xsched = { tracker: "x1", pollers: [{ name: "xp", kind: "x_profiles", rules: [{ h: ["agency"], kw: ["launch"] }] }] };
-  [s, b] = await run(A({ op: "sched_put", monitor_id: "monitor_x1", sched: xsched }), renv);
-  assert.equal(s, 409); assert.match(b.error, /PARALLEL_API_KEY/);
-  [s, b] = await run(A({ op: "sched_put", monitor_id: "story_x1", sched: xsched }), penv);
-  assert.equal(s, 409); assert.match(b.error, /PARALLEL_API_KEY/);
-  ok("sched_put refuses monitor triggers in poller-only and refuses x_profiles without PARALLEL_API_KEY");
+  for (const badKind of ["x_profiles", "sec_edgar", "price"]) {
+    [s, b] = await run(A({ op: "sched_put", monitor_id: "story_x1", sched: { tracker: "x1", pollers: [{ name: "bad", kind: badKind }] } }), penv);
+    assert.equal(s, 400); assert.match(b.error, /feed, url or json/);
+  }
+  ok("sched_put refuses monitor triggers in poller-only and rejects removed vertical kinds (x_profiles, sec_edgar, price)");
 
   // End-to-end poller-only scheduled(): RSS poller on story_feed delivers source.new with zero Parallel secrets and zero cron errors
   [s, b] = await run(A({ op: "put", monitor_id: "story_feed", url: "https://feedchild.test/hook", key: "sk_feed_child_xx", tracker: "feed", agent: "Feed Watch" }), penv);

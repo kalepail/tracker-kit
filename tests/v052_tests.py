@@ -36,8 +36,8 @@ def run(check, Env, TK):
     R("ext", "v52", "set", 'calls=[{"name":"tlcheck","do":"check the X timeline","limits":{"per_day":4}}]')
     code, b, *_ = R("budget", "v52", "call:tlcheck"); check("budget call:<name> says it is a separate counter from base tl", code == 0 and b["cap"] == 4 and "separate" in b["counter"], b)
 
-    # ---------------- lint: a labeled signal line plus "what would flip it" satisfies the why-check
-    R("ext", "v52", "set", 'report.signal={"kind":"lean","labels":["bullish","bearish","neutral"]}')
+    # ---------------- lint: a labeled signal line plus explicit companion_section satisfies the why-check
+    R("ext", "v52", "set", 'report.signal={"kind":"lean","labels":["bullish","bearish","neutral"],"companion_section":"what would flip it"}')
     dr = os.path.join(e.dir, "d.md")
     open(dr, "w").write("BTC breaks 100k on ETF flows\n\nLean: bullish. Spot ETF inflows hit a record ([source](https://example.com/a)).\n\n**What would flip it**\nOutflows for two days.\n")
     code, d, *_ = R("lint", "v52", dr, "--kind", "alert")
