@@ -655,14 +655,32 @@ def cmd_events(a):
             if eid in seen: continue
             if t == "error":
                 errors.append({"id": eid, "message": e.get("error_message") or e.get("error"), "at": e.get("timestamp")}); continue
-            o = e.get("output") or {}
+            o = e.get("output") or e.get("changed_output") or {}
+            if not isinstance(o, dict): o = {"content": o}
+            basis = o.get("basis") or e.get("basis") or []
             cites = []
-            for b in o.get("basis") or []:
+            for b in basis:
+                if not isinstance(b, dict): continue
                 for ci in b.get("citations") or []:
-                    cites.append({"url": ci.get("url"), "title": ci.get("title"), "excerpt": (ci.get("excerpts") or [""])[0][:400]})
-            new.append({"event_id": eid, "group": e.get("event_group_id"), "event_date": e.get("event_date"),
-                        "content": o.get("content"), "confidence": [b.get("confidence") for b in o.get("basis") or []],
-                        "citations": cites})
+                    if isinstance(ci, str):
+                        cites.append({"url": ci, "title": None, "excerpt": ""})
+                    elif isinstance(ci, dict):
+                        cites.append({"url": ci.get("url"), "title": ci.get("title"), "excerpt": (ci.get("excerpts") or [""])[0][:400]})
+            raw_c = o.get("content")
+            if raw_c is None and "changed_output" in e:
+                body = {k: v for k, v in o.items() if k != "basis"}
+                raw_c = body if body else None
+            content = raw_c if isinstance(raw_c, str) else (json.dumps(raw_c, ensure_ascii=False) if raw_c is not None else None)
+            item = {"event_id": eid, "group": e.get("event_group_id"), "event_date": e.get("event_date"),
+                    "content": content, "confidence": [b.get("confidence") for b in basis if isinstance(b, dict)],
+                    "citations": cites}
+            if t == "snapshot" or "previous_output" in e:
+                item["event_type"] = t or "snapshot"
+                prev = e.get("previous_output")
+                if prev is not None:
+                    prev_c = prev.get("content") if isinstance(prev, dict) and "content" in prev else prev
+                    item["previous_content"] = prev_c if isinstance(prev_c, str) else json.dumps(prev_c, ensure_ascii=False)
+            new.append(item)
         page_ids = [e.get("event_id") or e.get("id") or f"{e.get('event_type')}:{e.get('timestamp')}"
                     for e in d.get("events", []) if e.get("event_type") != "completion"]
         if boundary and set(page_ids) & boundary: hit_seen = True   # reached events an earlier call already returned
@@ -1662,7 +1680,7 @@ def cmd_eject(a):
         if not getattr(a, "keep_format", False):
             ext = c_.setdefault("extensions", {})
             rep = ext.setdefault("report", {})
-            rep.setdefault("kind", "custom")
+            rep["kind"] = "custom"
         if a.no_monitor and not (c_.get("monitor") or {}).get("id"): c_["monitor"] = None
         if a.retirement: c_["retirement"] = {"mode": a.retirement, "keep_history": True}
     c, _ = mutate(a.slug, f)
@@ -2914,20 +2932,20 @@ def ext_errors(e, c=None):
             for ev in src["env_allow"]:
                 if is_blocked_env(ev):
                     errs.append(f"{path}.env_allow: {ev!r} is a fleet secret and cannot be passed to command scripts")
-        if t == "url" and src.get("pattern"):
+        if t == "url" and isinstance(src.get("pattern"), str) and src["pattern"]:
             try: re.compile(src["pattern"])
             except re.error as x: errs.append(f"{path}.pattern: bad regex ({x})")
         if t == "rss":
             if not src.get("url") and not src.get("urls"): errs.append(f"{path}: rss needs url or urls")
             for k in ("match", "exclude", "source_match"):
-                if src.get(k):
+                if isinstance(src.get(k), str) and src[k]:
                     try: re.compile(src[k])
                     except re.error as x: errs.append(f"{path}.{k}: bad regex ({x})")
         if t == "json":
             if bool(src.get("value_path")) != ("threshold_pct" in src and src.get("threshold_pct") is not None):
                 errs.append(f"{path}: json threshold mode requires both value_path and threshold_pct")
             for k in ("match", "exclude"):
-                if src.get(k):
+                if isinstance(src.get(k), str) and src[k]:
                     try: re.compile(src[k])
                     except re.error as x: errs.append(f"{path}.{k}: bad regex ({x})")
             if isinstance(src.get("headers"), dict):
@@ -2938,7 +2956,7 @@ def ext_errors(e, c=None):
                     elif is_blocked_header(hk):
                         errs.append(f"{path}.headers.{hk}: auth/secret headers are not allowed in tracker.json (use a read-only connector via bot_fetch or a command script)")
         if "push" in src and t not in PUSH_TYPES: errs.append(f"{path}.push: Tail Slap can push {', '.join(PUSH_TYPES)} sources, not {t}")
-        if isinstance(src.get("push"), dict) and src["push"].get("days"):
+        if isinstance(src.get("push"), dict) and isinstance(src["push"].get("days"), str) and src["push"]["days"]:
             try: parse_days(src["push"]["days"])
             except (ValueError, argparse.ArgumentTypeError) as x: errs.append(f"{path}.push.days: {x}")
     cn = set()

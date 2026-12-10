@@ -1,22 +1,22 @@
 ---
 name: tracker-kit
-kit_version: v1.0.0
+kit_version: v1.0.1
 description: >-
-  Install, repair, or upgrade tracker-kit (pinned v1.0.0) into
+  Install, repair, or upgrade tracker-kit (pinned v1.0.1) into
   /workspace/trackers/kit/, verify integrity via install.sh and selfcheck,
   and navigate tracker.py and relay.py commands.
 ---
 # Tracker kit
 
-Source: https://github.com/kalepail/tracker-kit (public). Pinned release: `v1.0.0` (Tail Slap `RELAY_VERSION`: `1.0.0`; Worker `0.6.1+` stays compatible for `feed` pollers and monitor routes, while `1.0.0` adds `url` and `json` push pollers). Installed once at `/workspace/trackers/kit/` and shared by every bot on the box.
+Source: https://github.com/kalepail/tracker-kit (public). Pinned release: `v1.0.1` (Tail Slap `RELAY_VERSION`: `1.0.1`; Worker `0.6.1+` stays compatible for `feed` pollers and monitor routes, while `1.0.0+` adds `url` and `json` push pollers). Installed once at `/workspace/trackers/kit/` and shared by every bot on the box.
 `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
 
 ## Install, repair, or upgrade
-1. Check current state: `cat /workspace/trackers/kit/VERSION` and `python3 $K selfcheck` (verifies on-disk kit files, `install.sh` tag, and canonical `skills/` pins). Also confirm your loaded skills' `Kit vX.Y.Z` line matches `VERSION` and, when Tail Slap is enabled, `python3 $RL health` reports `1.0.0` (or `0.6.1+` if not using `url`/`json` push pollers).
+1. Check current state: `cat /workspace/trackers/kit/VERSION` and `python3 $K selfcheck` (verifies on-disk kit files, `install.sh` tag, and canonical `skills/` pins). Also confirm your loaded skills' `Kit vX.Y.Z` line matches `VERSION` and, when Tail Slap is enabled, `python3 $RL health` reports `1.0.1` (or `0.6.1+` if not using `url`/`json` push pollers).
 2. Otherwise install the pinned tag:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.0/install.sh -o /tmp/tracker-kit-install.sh \
-     && bash /tmp/tracker-kit-install.sh v1.0.0 /workspace/trackers/kit
+   curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.1/install.sh -o /tmp/tracker-kit-install.sh \
+     && bash /tmp/tracker-kit-install.sh v1.0.1 /workspace/trackers/kit
    ```
    - `install.sh` verifies every shipped file against `SHA256SUMS`, runs `selfcheck` in staging, swaps in place (restoring the previous copy on move failure), and preserves the old copy as `kit.prev-<timestamp>`.
    - Mutable branch fallbacks are disabled by default (set `TRACKER_KIT_ALLOW_BRANCH=1` only for dev branches); optionally pin the tarball digest with `TRACKER_KIT_SHA256=<64-hex>`.

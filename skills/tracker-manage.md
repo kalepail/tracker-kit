@@ -1,6 +1,6 @@
 ---
 name: tracker-manage
-kit_version: v1.0.0
+kit_version: v1.0.1
 description: >-
   List fleet bots and liveness, pause, resume, edit, eject, retire, or unenroll
   stories, inspect orphans and overdue runs, wind everything down, or report
@@ -8,7 +8,7 @@ description: >-
 ---
 # Manage stories
 
-Kit `v1.0.0`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
+Kit `v1.0.1`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`.
 Scope: child bots edit only their own story; Glimcastor forwards `host: child` requests via `SendToAgent` and acts directly on `host: parent` stories. Change or retire only the story the owner explicitly names.
 
 ## Inspect & check liveness (no watchdog routines)
@@ -38,6 +38,6 @@ Run `$K orphans` and follow each finding's `fix` after owner confirmation:
 
 ## Cost & Tail Slap status
 - **Monitor-free bots** (RSS/Atom, JSON APIs, URL diffs, local scripts, X search, built-in web, Reading Lists, custom): **$0 external API cost**.
-- **On-demand Parallel:** `parallel-cli search` (`fast` `~$0.001/request`; `basic`/`advanced` from `$0.005`) / `extract` (`~$0.001/URL`), `$0` idle.
-- **Parallel monitors:** runs/day × `$0.003` (`lite`) or `$0.01` (`base`), billed 24/7 (`4h` `lite` `~$0.54/mo`, `1h` `lite` `~$2.16/mo`, `1d` `lite` `~$0.09/mo`). **Tail Slap:** `$0` on Cloudflare Free (needs Cloudflare account + scoped API token, ~10 min; 10-min `feed`/`url`/`json` poller tick + instant monitor webhooks, `--poller-only` or `--full`).
+- **On-demand Parallel (`$0` idle):** `search` (`fast` `~$0.001/req`; `basic`/`advanced` from `$0.005`), `extract` (`~$0.001/URL`), `decide` / `POST /v1/decisions` (`~$0.001/req`, up to 100 typed cited checks), `research lite-fast` (`~$0.005`), MCP Verticals (`$0`–`$0.005`), `findall` (`~$0.25+/run`, async weekly/monthly only).
+- **Parallel monitors (`event_stream` or `snapshot`):** runs/day × `$0.003` (`lite`) or `$0.01` (`base`), billed 24/7 (`4h` `lite` `~$0.54/mo`, `1h` `lite` `~$2.16/mo`, `1d` `lite` `~$0.09/mo`). **Tail Slap:** `$0` on Cloudflare Free (needs Cloudflare account + scoped API token, ~10 min; 10-min `feed`/`url`/`json` poller tick + instant monitor webhooks, `--poller-only` or `--full`).
 - Check Tail Slap via `python3 $RL health` (uses authenticated admin diagnostics when `_relay/admin.key` exists; `--public` probes public `/health`).

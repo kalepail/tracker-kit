@@ -10,11 +10,15 @@ let n = 0; const ok = (m) => console.log(`ok s${++n} ${m}`);
 const kv = new Map(); let puts = 0; let lists = 0;
 const DEDUP = { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { puts++; kv.set(k, v); }, delete: async (k) => { kv.delete(k); },
   list: async ({ prefix = "" } = {}) => { lists++; return { keys: [...kv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; } };
-const calls = []; const web = { trigger: 200, feed: {}, pages: {}, json: {}, routine: 200, down: new Set(), flakyOnce: new Set(), bodyTimeoutOnce: new Set() };
+const calls = []; const web = { trigger: 200, feed: {}, pages: {}, json: {}, routine: 200, down: new Set(), flakyOnce: new Set(), bodyTimeoutOnce: new Set(), rateLimited: {} };
 globalThis.fetch = async (u, init = {}) => {
   u = String(u); const host = new URL(u).host; calls.push({ url: u, init });
   if (web.flakyOnce.delete(host)) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
   if (web.down.has(host)) return new Response("x", { status: 503 });
+  if (web.rateLimited[u]) {
+    const rl = web.rateLimited[u];
+    return new Response(rl.body ?? "", { status: rl.status, headers: rl.headers ?? {} });
+  }
   if (web.bodyTimeoutOnce.delete(host)) {
     return { ok: true, status: 200, text: async () => { throw new DOMException("body read timeout", "TimeoutError"); } };
   }
@@ -275,5 +279,29 @@ const aItems = S.feedItems(atomXml);
 assert.equal(aItems.length, 1);
 assert.equal(aItems[0].id, "https://atom.test/post-1");
 ok("feedItems(): Atom entry prefers rel='alternate' over earlier rel='self'/'replies' links");
+
+// --- v1.0.1: HTTP 403/429 rate-limit diagnostic hint (without false-labeling plain 403)
+web.rateLimited["https://api.github.com/repos/org/r/releases"] = {
+  status: 403,
+  headers: { "x-ratelimit-remaining": "0" },
+  body: '{"message":"API rate limit exceeded for 1.2.3.4"}',
+};
+web.rateLimited["https://api.example.org/throttled"] = { status: 429, headers: { "retry-after": "60" }, body: "Too Many Requests" };
+web.rateLimited["https://api.example.org/private"] = { status: 403, body: "Forbidden" };
+calls.length = 0;
+await assert.rejects(
+  S.runPoller(env, M, { tracker: "x" }, { name: "gh", kind: "json", url: "https://api.github.com/repos/org/r/releases" }, ET("2026-12-10T14:10:00")),
+  /api\.github\.com HTTP 403 \(rate-limited; shared Worker IP or auth required\)/
+);
+assert.equal(calls.filter((c) => c.url.includes("api.github.com")).length, 1);
+await assert.rejects(
+  S.runPoller(env, M, { tracker: "x" }, { name: "rl429", kind: "json", url: "https://api.example.org/throttled" }, ET("2026-12-10T14:10:00")),
+  /api\.example\.org HTTP 429 \(rate-limited; shared Worker IP or auth required\)/
+);
+await assert.rejects(
+  S.runPoller(env, M, { tracker: "x" }, { name: "priv", kind: "json", url: "https://api.example.org/private" }, ET("2026-12-10T14:10:00")),
+  (err) => /api\.example\.org HTTP 403$/.test(err.message)
+);
+ok("getText(): HTTP 403 x-ratelimit-remaining=0 and HTTP 429 surface rate-limited hint (no 4xx retry); plain 403 stays plain");
 
 console.log(`all ${n} schedule tests passed`);

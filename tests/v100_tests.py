@@ -233,5 +233,74 @@ def run(check, Env, TK):
               and r_tok.returncode == 0 and "2026-12-11 00:00 JST" in r_tok.stdout
               and c_tx == 0 and "2026-12-10 15:00 GMT" in o_tx,
               f"utc={r_utc.stdout!r} lon={r_lon.stdout!r} tok={r_tok.stdout!r} tx={o_tx!r}")
+
+        # 8. v1.0.1 B1: non-string regex fields in ext sources return clean exit 3 validation error (no TypeError)
+        c_b1_json, d_b1_json, _, err_b1_json = R("ext", "gen", "add", "sources", json.dumps({
+            "name": "bad-ex", "type": "json", "url": "https://api.example.org/r", "exclude": ["canary", "beta"]
+        }))
+        c_b1_rss, d_b1_rss, _, err_b1_rss = R("ext", "gen", "add", "sources", json.dumps({
+            "name": "bad-rss", "type": "rss", "url": "https://example.org/feed.xml", "match": ["v1"]
+        }))
+        c_b1_url, d_b1_url, _, err_b1_url = R("ext", "gen", "add", "sources", json.dumps({
+            "name": "bad-url", "type": "url", "url": "https://example.org/page", "pattern": ["v1"]
+        }))
+        check("v1.0.1 B1: non-string regex fields in json/rss/url return exit 3 schema error with zero TypeError",
+              c_b1_json == 3 and "Traceback" not in err_b1_json and "must be string" in json.dumps(d_b1_json)
+              and c_b1_rss == 3 and "Traceback" not in err_b1_rss and "must be string" in json.dumps(d_b1_rss)
+              and c_b1_url == 3 and "Traceback" not in err_b1_url and "must be string" in json.dumps(d_b1_url),
+              f"json=({c_b1_json},{d_b1_json},{err_b1_json}) rss=({c_b1_rss},{d_b1_rss}) url=({c_b1_url},{d_b1_url})")
+
+        # 9. v1.0.1 B3: eject --yes on a reading-list bot overwrites report.kind -> custom (while --keep-format keeps reading-list)
+        R("new", "ej-rl", "--title", "Eject RL", "--mode", "scheduled", "--every-days", "1", "--profile", "reading-list")
+        R("eject", "ej-rl", "--yes")
+        cfg_ejrl = json.load(open(os.path.join(T, "ej-rl", "tracker.json")))
+        check("v1.0.1 B3: eject --yes overwrites reading-list report.kind to custom",
+              cfg_ejrl["profile"] == "custom" and cfg_ejrl["extensions"]["report"]["kind"] == "custom",
+              cfg_ejrl.get("extensions"))
+
+        # 10. v1.0.1 Snapshot Monitor support in tracker.py events (changed_output, previous_output, string + dict citations)
+        snap_cli = _w(os.path.join(e.dir, "fake_snap_cli.py"), r'''#!/usr/bin/env python3
+import json, sys
+a = sys.argv[1:]
+if a[:2] == ["monitor", "events"]:
+    print(json.dumps({
+        "events": [
+            {
+                "event_type": "snapshot",
+                "event_id": "mevt_snap_001",
+                "event_group_id": "mevtgrp_s1",
+                "event_date": "2026-12-10",
+                "previous_output": {"content": {"pro_price": "$20/mo"}},
+                "changed_output": {
+                    "content": {"pro_price": "$25/mo"},
+                    "basis": [
+                        {"confidence": "high", "citations": [
+                            "https://example.org/pricing",
+                            {"url": "https://example.org/blog/pricing", "title": "Pricing update", "excerpts": ["Pro plan is now $25/mo"]}
+                        ]}
+                    ]
+                }
+            },
+            {"event_type": "completion", "timestamp": "2026-12-10T12:00:00Z"}
+        ],
+        "next_cursor": None
+    }))
+elif a[:2] == ["monitor", "get"]:
+    print(json.dumps({"monitor_id": "monitor_snap1", "status": "active", "last_run_at": "2026-12-10T12:00:00Z"}))
+else:
+    print(json.dumps({"ok": True}))
+''')
+        os.chmod(snap_cli, 0o755)
+        R("new", "snapw", "--title", "Pricing Snapshot", "--mode", "event", "--monitor")
+        R("set", "snapw", 'monitor.id="monitor_snap1"', 'monitor.frequency="1d"')
+        c_sn, d_sn, o_sn, err_sn = R("events", "snapw", extra={"PARALLEL_CLI": snap_cli})
+        ev0 = (d_sn or {}).get("new_events", [{}])[0] if d_sn else {}
+        check("v1.0.1 events parses Parallel snapshot monitors (changed_output, previous_output, string+dict citations)",
+              c_sn == 0 and len((d_sn or {}).get("new_events", [])) == 1
+              and ev0.get("event_type") == "snapshot"
+              and "$25/mo" in (ev0.get("content") or "")
+              and "$20/mo" in (ev0.get("previous_content") or "")
+              and [ci["url"] for ci in ev0.get("citations", [])] == ["https://example.org/pricing", "https://example.org/blog/pricing"],
+              f"rc={c_sn} out={o_sn} err={err_sn}")
     finally:
         e.close()

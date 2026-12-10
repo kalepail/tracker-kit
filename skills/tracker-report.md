@@ -1,6 +1,6 @@
 ---
 name: tracker-report
-kit_version: v1.0.0
+kit_version: v1.0.1
 description: >-
   Format and verify outbound messages before sending across Watch alerts, Watch
   digests, curated reading lists, and neutral custom reports. Use every time a
@@ -8,7 +8,7 @@ description: >-
 ---
 # Tracker report
 
-Kit `v1.0.0`. `K=/workspace/trackers/kit/tracker.py`.
+Kit `v1.0.1`. `K=/workspace/trackers/kit/tracker.py`.
 Check `$K ext <slug> show` before drafting so you follow the story's output kind (`alert`, `digest`, `reading-list`, or neutral `custom`) and any custom sections, limits, lint packs, or labeled signal.
 
 ## Universal hard floor (all output kinds)

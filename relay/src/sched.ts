@@ -247,7 +247,18 @@ async function getText(url: string, extraHeaders?: Record<string, string>): Prom
     } catch (e) {
       err = e;
     }
-    if ((r && !r.ok && r.status < 500) || attempt === 1) throw err ?? new Error(`${new URL(url).host} HTTP ${r!.status}`);
+    if ((r && !r.ok && r.status < 500) || attempt === 1) {
+      if (r && !r.ok && (r.status === 403 || r.status === 429)) {
+        const rem = r.headers?.get?.("x-ratelimit-remaining");
+        const ra = r.headers?.get?.("retry-after");
+        let body = "";
+        try { body = (await r.text()).slice(0, 512); } catch {}
+        if (r.status === 429 || rem === "0" || Boolean(ra) || /rate.?limit/i.test(body)) {
+          throw new Error(`${new URL(url).host} HTTP ${r.status} (rate-limited; shared Worker IP or auth required)`);
+        }
+      }
+      throw err ?? new Error(`${new URL(url).host} HTTP ${r!.status}`);
+    }
     await new Promise((res) => setTimeout(res, 350));
   }
 }

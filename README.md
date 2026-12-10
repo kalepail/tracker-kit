@@ -17,11 +17,11 @@ The owl picks up faint signals; the beaver shapes the flow: the dam is catch-up,
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.0/install.sh -o /tmp/tracker-kit-install.sh \
-  && bash /tmp/tracker-kit-install.sh v1.0.0 /workspace/trackers/kit
+curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.1/install.sh -o /tmp/tracker-kit-install.sh \
+  && bash /tmp/tracker-kit-install.sh v1.0.1 /workspace/trackers/kit
 ```
 
-This installs the pinned release `v1.0.0` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
+This installs the pinned release `v1.0.1` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
 default (`TRACKER_KIT_ALLOW_BRANCH=1` is dev-only), supports optional `TRACKER_KIT_SHA256=<sha256>` tarball pinning,
 checks every file (including `CHARTER.md` and `skills/tracker-*.md`) against `SHA256SUMS`, keeps any previous copy as
 `kit.prev-<timestamp>`, and runs the offline self-check on the new copy before swapping it in (a failed check leaves
@@ -33,10 +33,17 @@ interest profiles, and bot-owned scripts live outside it (`_setup.json`, `_relay
 `<slug>/scripts/` under `/workspace/trackers/`), so an upgrade never touches them. Every bot on the box shares one kit,
 so upgrade once.
 
-Relay version: `RELAY_VERSION` is `1.0.0` (`feed`, `json`, and `url` push pollers in `--poller-only` or `--full` mode,
-zero domain-specific code). Existing `0.6.1+` Workers stay compatible for `feed` pollers and Parallel monitor webhooks;
+Relay version: `RELAY_VERSION` is `1.0.1` (`feed`, `json`, and `url` push pollers in `--poller-only` or `--full` mode,
+zero domain-specific code, plus `403`/`429` rate-limit diagnostics). Existing `0.6.1+` Workers stay compatible for `feed` pollers and Parallel monitor webhooks;
 redeploy (`python3 relay/relay.py deploy`, or `--poller-only`) when enabling `url` or `json` push pollers or running
 without Parallel. Routes, secrets, mode, and heartbeats carry over automatically.
+
+## v1.0.1: Snapshot Monitors, rate-limit diagnostics & live E2E hardening
+
+- **Parallel Snapshot Monitor support (`events`):** `tracker.py events` now parses Parallel `--type snapshot` events (`changed_output`, `previous_output`, and string or object citations) alongside `event_stream` monitors, so bots can track structured state tables (pricing pages, version matrices, compliance status) over time.
+- **Parallel Capability Map in skills:** documents all vetted opt-in Parallel tools (`search`, `extract`, `decide` / `POST /v1/decisions` at `$0.001/req` for up to 100 typed cited checks, `event_stream` & `snapshot` monitors, `research lite-fast`, weekly/monthly `findall`, and Parallel MCP Verticals like `products`/`flights`/`hotels`/`pubmed`/`biorxiv`/`clinical_trials`).
+- **Tail Slap `1.0.1` rate-limit hint:** surfaces `(rate-limited; shared Worker IP or auth required)` on HTTP `403`/`429` poll errors (and skills recommend GitHub `.atom` `rss` push over unauthenticated `api.github.com` on shared Cloudflare Worker IPs).
+- **Schema & eject fixes:** guards non-string regex inputs in `ext` validation (returns clean exit 3 error instead of `TypeError`) and ensures `eject --yes` overwrites `report.kind` to `"custom"` on `reading-list` bots unless `--keep-format` is passed.
 
 ## v1.0.0: General-purpose, source-first & trigger-first release
 
@@ -126,11 +133,13 @@ anti-filler blocking can add `"slop"` or custom `"ban"` words.
 ```json
 {
   "sources": [
-    {"name": "releases", "type": "json", "url": "https://api.github.com/repos/org/project/releases",
-     "id_field": "id", "title_field": "name", "url_field": "html_url", "date_field": "published_at",
-     "headers": {"Accept": "application/vnd.github+json"}, "every": "1h", "push": {"every_min": 10}},
-    {"name": "status-page", "type": "url", "url": "https://status.example.org/", "pattern": "Investigating|Identified|Resolved",
-     "every": "30m", "push": {"every_min": 10, "min_gap_min": 30}}
+    {"name": "releases", "type": "rss", "url": "https://github.com/org/project/releases.atom",
+     "every": "1h", "push": {"every_min": 10}},
+    {"name": "incidents", "type": "json", "url": "https://status.example.org/api/v2/incidents.json",
+     "items_path": "incidents", "id_field": "id", "title_field": "name", "url_field": "shortlink", "date_field": "updated_at",
+     "every": "30m", "push": {"every_min": 10, "min_gap_min": 30}},
+    {"name": "changelog-page", "type": "url", "url": "https://docs.example.org/changelog", "pattern": "v[0-9]+\\.[0-9]+\\.[0-9]+",
+     "every": "1h", "push": {"every_min": 30}}
   ],
   "report": {
     "signal": {"kind": "status", "labels": ["normal", "degraded", "outage"], "require_sources": true, "companion_section": "impact"}
