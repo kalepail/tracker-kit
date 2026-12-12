@@ -345,14 +345,18 @@ ok("getText(): HTTP 403 x-ratelimit-remaining=0 and HTTP 429 surface rate-limit 
   web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"], ["u3", "NVIDIA files 10-Q", "Blog"]]);
   assert.equal(await S.runPoller(env, M_U, uSch, uP, tU + 1_800_000), "rang news"); // urgent bypasses gap
   assert.equal(rings().at(-1).count, 2); // held non-urgent + urgent
-  // Outside hours: non-urgent idle-path still polls when urgent is configured; only urgent rings
-  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"], ["u3", "NVIDIA files 10-Q", "Blog"], ["u4", "Nvidia night rumor", "Blog"]]);
+  // Outside hours: idle even for urgent titles (hours win; morning in-window poll picks them up)
   const night = ET("2026-12-10T23:00:30");
-  assert.equal(await S.runPoller(env, M_U, uSch, uP, night), "none"); // non-urgent only at night
+  const ringsBeforeNight = rings().length;
   web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"], ["u3", "NVIDIA files 10-Q", "Blog"], ["u4", "Nvidia night rumor", "Blog"], ["u5", "NVIDIA 8-K accepted", "Blog"]]);
-  assert.equal(await S.runPoller(env, M_U, uSch, uP, night + 600_000), "rang news");
-  assert.equal(rings().at(-1).count, 1);
-  ok("v1.0.2 urgent: bypasses min_gap_min and hours; non-urgent still respects both");
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, night), "idle");
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, night + 600_000), "idle");
+  assert.equal(rings().length, ringsBeforeNight);
+  // Next in-window tick: overnight items are new; urgent among them bypasses min_gap so the batch rings
+  const morning = ET("2026-12-11T08:00:30");
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, morning), "rang news");
+  assert.equal(rings().at(-1).count, 2); // night rumor + urgent 8-K (seen keys not advanced overnight)
+  ok("v1.0.2 urgent: bypasses min_gap_min only; respects hours (overnight idle, morning ring)");
 }
 
 {

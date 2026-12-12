@@ -43,7 +43,7 @@ monitor routes. Routes, secrets, mode, and heartbeats carry over automatically.
 Addresses [issue #1](https://github.com/kalepail/tracker-kit/issues/1) noise/dup tuning (P2–P4, P7 + EDGAR path):
 
 - **SEC EDGAR via feed + User-Agent:** `rss` sources (and Tail Slap `feed` pollers) accept non-secret `headers`. Use the company Atom URL (`browse-edgar?...&output=atom`) with a declared `User-Agent: "Name email@domain"` plus form-type `match`/`exclude` — SEC returns 403 to the Worker's default UA. Avoid double-counting by not also alerting the same CIK from a local hourly fallback.
-- **`push.urgent`:** optional regex; matching titles bypass `min_gap_min` **and** the hours window (non-matching items still obey both).
+- **`push.urgent`:** optional regex; matching titles bypass `min_gap_min` only (hours still apply — overnight matches wait for the next in-window wake / morning brief).
 - **Doorbell coalesce:** pollers for one story that would ring in the same tick (or within ~60s) merge into one `source.new` with `sources: [{name, kind, count}]` (keeps `source`/`count` for BC).
 - **Duplicate guard:** `report --kind alert` blocks links already in the story's `sent.jsonl` (exit 3); `--allow-repeat` overrides; Yahoo/Google quote pages exempt. `source run` claims pending items for ~10 minutes so concurrent wakes cannot both alert the same item.
 - **Error ring + 2-strike thresholds:** admin health exposes `last_errors` (last 5 of a 20-deep ring); json `value_path` pollers set `err` only after 2 consecutive failures.

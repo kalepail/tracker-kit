@@ -4,7 +4,8 @@
 //   A triggered run that never answers (no webhook within 2h) or a failed trigger rings relay.stale once.
 // - pollers (cheap pre-filters, never content): feed (RSS/Atom/RDF, optional non-secret headers e.g. SEC User-Agent),
 //   url (page diff or regex pattern), json (JSON API list or numeric value_path/threshold_pct).
-//   Optional `urgent` regex: matching new feed/json-list items bypass min_gap_min and the hours window.
+//   Optional `urgent` regex: matching new feed/json-list items bypass min_gap_min only (hours still apply;
+//   overnight matches wait for the next in-window poll / morning brief).
 //   On change they ring the route with {type: "source.new", source, kind, count}; when several pollers for one
 //   story fire in the same tick (or within ~60s), one coalesced doorbell carries `sources: [{name, kind, count}]`
 //   (keeps `source`/`count` for the first entry so older bots still parse it). The bot fetches items itself (`source run`).
@@ -16,7 +17,7 @@ export type Kind = "feed" | "url" | "json";
 export interface Trigger { hours: string; days?: string; tz?: string; minute?: number }
 export interface Poller {
   name: string; kind: Kind; every_min?: number; min_gap_min?: number; hours?: string; days?: string; tz?: string;
-  urgent?: string;                                                                       // optional: matching new items bypass min_gap_min + hours
+  urgent?: string;                                                                       // optional: matching new items bypass min_gap_min (hours still apply)
   urls?: string[]; match?: string; exclude?: string; source_match?: string;            // feed
   url?: string; pattern?: string;                                                        // url (and json url)
   items_path?: string; id_field?: string; title_field?: string;                          // json list
@@ -393,16 +394,16 @@ const isThreshold = (p: Poller) => p.kind === "json" && Boolean(p.value_path);
 
 export async function runPoller(env: Env, mid: string, s: Sched, p: Poller, now: number, bag?: RingPart[]): Promise<string> {
   const windowOk = inWindow(now, p.hours, p.days, p.tz);
-  // With an urgent regex, still poll outside hours so matching items can ring; without it, idle outside the window.
-  if (!windowOk && !p.urgent) return "idle";
+  // Hours always win: idle outside the window (urgent does not overnight-ring; morning in-window poll picks them up).
+  if (!windowOk) return "idle";
   const every = p.every_min ?? TICK_MIN; const epochMin = Math.floor(now / 60000);
   const key = `poll:${mid}:${p.name}`; const st = (await getJ<PState>(env, key)) ?? {};
   const gapOk = () => now - (st.last_ring ?? 0) >= (p.min_gap_min ?? 0) * 60000;
   const due = epochMin % every < TICK_MIN;
-  if (!due) { // not due to fetch, but a held count may now be past its gap (urgent always bypasses)
+  if (!due) { // not due to fetch, but a held count may now be past its gap (urgent bypasses gap only)
     const bypass = (st.urgent_pending || 0) > 0;
     const held = (st.pending ?? 0) > 0 || bypass;
-    if (held && (bypass || (windowOk && gapOk()))) return flush(env, mid, s, p, st, key, now, {}, false, bag);
+    if (held && (bypass || gapOk())) return flush(env, mid, s, p, st, key, now, {}, false, bag);
     return "not-due";
   }
   const savedPoll = st.last_poll ?? 0; const core = (x: PState) => JSON.stringify({ ...x, last_poll: undefined, last_ok: undefined });
@@ -415,7 +416,6 @@ export async function runPoller(env: Env, mid: string, s: Sched, p: Poller, now:
       if (n || st.fseen === undefined) { st.fseen = r.seen; delete st.seen; }
       if (r.errs.length) extra.partial_errors = r.errs.length;
     } else if (p.kind === "url") {
-      if (!windowOk) return "idle"; // url has no urgent title path
       const r = await pollUrl(p, st); n = r.n; if (n || st.seen === undefined) st.seen = r.seen;
     } else {
       const r = await pollJson(p, st); n = r.n; urgentN = r.urgent;
@@ -423,20 +423,14 @@ export async function runPoller(env: Env, mid: string, s: Sched, p: Poller, now:
       if (r.ref !== undefined) st.ref = r.ref;
       if (r.extra) extra = r.extra;
     }
-    // Outside hours: only urgent new items queue (seen keys still advance so non-urgent won't reappear later as new).
-    // Inside hours: all matching items go to pending; urgent_pending is a bypass marker (subset), not an extra count.
-    if (!windowOk) {
-      n = urgentN;
-      if (urgentN) st.urgent_pending = (st.urgent_pending ?? 0) + urgentN;
-    } else {
-      if (n) st.pending = (st.pending ?? 0) + n;
-      if (urgentN) st.urgent_pending = (st.urgent_pending ?? 0) + urgentN;
-    }
+    // In-window: all matching items go to pending; urgent_pending is a min_gap bypass marker (subset), not an extra count.
+    if (n) st.pending = (st.pending ?? 0) + n;
+    if (urgentN) st.urgent_pending = (st.urgent_pending ?? 0) + urgentN;
     st.err = null; st.err_n = 0;
     st.last_poll = now; st.last_ok = now;
     const bypass = (st.urgent_pending || 0) > 0;
     const held = (st.pending ?? 0) > 0 ? (st.pending ?? 0) : (st.urgent_pending ?? 0);
-    if (held && (bypass || (windowOk && gapOk()))) {
+    if (held && (bypass || gapOk())) {
       return flush(env, mid, s, p, st, key, now, extra, core(st) !== before || liveDue(), bag);
     }
     if (core(st) !== before || liveDue()) await putJ(env, key, st);
@@ -455,7 +449,7 @@ export async function runPoller(env: Env, mid: string, s: Sched, p: Poller, now:
 // persist=false: nothing changed unless it rang (an unrouted story must not cost a KV write every tick)
 // When `bag` is set (cron tick), queue the ring for coalesceFlush instead of forwarding immediately.
 async function flush(env: Env, mid: string, s: Sched, p: Poller, st: PState, key: string, now: number, extra: Record<string, unknown>, persist = true, bag?: RingPart[]): Promise<string> {
-  // pending holds in-window items; urgent_pending alone holds outside-hours urgent queue (not double-counted).
+  // pending holds in-window items; urgent_pending is a gap-bypass marker (subset), not an extra count.
   const ringCount = (st.pending ?? 0) > 0 ? (st.pending ?? 0) : (st.urgent_pending ?? 0);
   if (bag) {
     bag.push({ name: p.name, kind: p.kind, count: ringCount, extra, key, st, persist });
