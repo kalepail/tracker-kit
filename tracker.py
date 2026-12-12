@@ -125,6 +125,7 @@ ROOT = os.environ.get("TRACKERS_DIR", "/workspace/trackers")
 CLI = os.environ.get("PARALLEL_CLI", os.path.expanduser("~/.local/bin/parallel-cli"))
 GLOBAL_X_CAP = int(os.environ.get("TRACKER_GLOBAL_X_CAP", "300"))   # shared x reads/day across all trackers
 DEFAULT_CAPS = {"x_reads_per_event": 3, "x_reads_per_day": 30, "tl_checks_per_day": 2, "alerts_per_day": 3}
+PENDING_CLAIM_MIN = 10  # concurrent wakes hide claimed pending items for this many minutes
 FREQ_HOURS = {"h": 1, "d": 24, "w": 168}
 PROFILES = ("watch", "reading-list", "custom")
 RETIRE_MODES = ("retire", "unenroll")
@@ -821,6 +822,17 @@ def extract_md_links(text):
         if u2 not in seen: seen.add(u2); items.append((None, u2))
     return items
 
+def _repeat_allow_url(c, u):
+    """True when a URL is allowed to repeat (dedup.allow host/path prefixes, or Yahoo quote pages)."""
+    allow = ((c.get("dedup") or {}).get("allow") or []) if isinstance(c.get("dedup"), dict) else []
+    nu = norm_link(u) or str(u or "")
+    for pref in allow:
+        if isinstance(pref, str) and pref and pref in nu: return True
+    # Quote/chart pages intentionally reappear on price alerts.
+    if re.search(r"(?i)^https?://(?:finance\.)?yahoo\.com/quote/", nu): return True
+    if re.search(r"(?i)^https?://(?:www\.)?google\.com/finance/", nu): return True
+    return False
+
 def cmd_report(a):
     c = cfg(a.slug); s = st(a.slug)
     with open(a.file) as f: text = f.read()
@@ -831,6 +843,18 @@ def cmd_report(a):
     if getattr(a, "strict", False) and all_probs:
         out({"ok": False, "error": "report failed lint (--strict)", "kind": kind, "problems": all_probs}); sys.exit(3)
     shadow = bool(a.shadow) or shadow_on(c)
+    links = extract_md_links(text)
+    # Duplicate guard (v1.0.3): refuse alert links already in this story's sent.jsonl before writing.
+    if not shadow and kind == "alert" and links and not getattr(a, "allow_repeat", False):
+        with state_lock(a.slug):
+            idx = read_sent_index(a.slug, c, float((c.get("dedup") or {}).get("own_days") or 3.0), kinds=["alert"])
+            for ti, u in links:
+                if _repeat_allow_url(c, u): continue
+                for k in link_keys(u):
+                    if k in idx:
+                        hit = idx[k]
+                        out({"ok": False, "error": f"duplicate alert: {u} already sent at {hit.get('at') or '?'}",
+                             "kind": kind, "url": u, "sent_at": hit.get("at"), "hint": "pass --allow-repeat to override"}); sys.exit(3)
     d = p(a.slug, "reports", "shadow") if shadow else p(a.slug, "reports"); os.makedirs(d, exist_ok=True)
     base = now().strftime('%Y-%m-%d-%H%M') + ("-" + kind if c.get("mode") == "both" else ""); n = 1
     while True:
@@ -845,7 +869,7 @@ def cmd_report(a):
         log_line(a.slug, f"shadow {kind} drafted, not sent -> shadow/{os.path.basename(dst)}")
         out({"ok": True, "path": dst, "kind": kind, "shadow": True, "sent": False, "lint_ok": not all_probs,
              **({"lint_problems": all_probs} if all_probs else {})}); return
-    t = now().isoformat(timespec="minutes"); links = extract_md_links(text)
+    t = now().isoformat(timespec="minutes")
     with state_lock(a.slug):
         s = st(a.slug); s["last_report_at"] = t
         if kind in ("digest", "reading-list"):
@@ -1338,7 +1362,7 @@ def lint_text(slug, c, s, text, explicit_kind=None):
         problems.append("missing 'why it matters to you' line" + (f" (or the {sig['kind']} line plus a '{comp_sec}' section)" if sig and comp_sec else ""))
     for x in secs:
         if x["required"] and x["in"] in ("both", kind) and x["name"] not in seen_heads: problems.append(f"missing the '{x['name']}' section (this story's extensions require it)")
-    reps = repeats(slug, c, s, text, known) if (kind == "alert" or (kind == "digest" and (c.get("dedup") or {}).get("check_digests"))) else []
+    reps = repeats(slug, c, s, text, known, alert_mode=(kind == "alert")) if (kind == "alert" or (kind == "digest" and (c.get("dedup") or {}).get("check_digests"))) else []
     res = {"ok": not problems, "kind": kind, "words": words, "limit": limit, "problems": problems,
            **({"warnings": warnings} if warnings else {}),
            **({"signal": sig["kind"]} if sig else {}),
@@ -1517,8 +1541,8 @@ def repeats_reading_list(slug, c, text):
             out_.append({"line": line.strip()[:90], "story": matched[0], "at": matched[1], "matched_key": matched[2]})
     return out_
 
-def repeats(slug, c, s, text, known=("what changed", "on x", "already sent")):
-    """Advisory: 'what changed' lines whose links all went out already, using per-bot sent logs + read_from."""
+def repeats(slug, c, s, text, known=("what changed", "on x", "already sent"), alert_mode=False):
+    """Advisory: alert lines (any section when alert_mode) or 'what changed' digest lines whose links already went out."""
     own_days, others_cfg = dedup_sources(slug, c)
     own = read_sent_index(slug, c, own_days, kinds=["alert"])
     others = [(oc.get("title") or oslug, read_sent_index(oslug, oc, odays, okinds)) for oslug, oc, odays, okinds in others_cfg]
@@ -1526,10 +1550,12 @@ def repeats(slug, c, s, text, known=("what changed", "on x", "already sent")):
     for line in text.splitlines():
         h = head_of(line)
         if h in known or h.startswith("why it matters"): section = h; continue
-        if section not in ("what changed", None) or not RL_ITEM_RE.match(line.lstrip()): continue
+        if not alert_mode and (section not in ("what changed", None) or not RL_ITEM_RE.match(line.lstrip())): continue
+        if alert_mode and not (RL_ITEM_RE.match(line.lstrip()) or re.search(r"https?://", line)): continue
         raw_links = [u.rstrip("/.,") for u in re.findall(r"https?://[^\s)\]>]+", line)]
-        web_links = [u for u in raw_links if not X_URL_RE.match(u)]
-        links = web_links or raw_links
+        links = [u for u in raw_links if not _repeat_allow_url(c, u)]
+        web_links = [u for u in links if not X_URL_RE.match(u)]
+        links = web_links or links
         if not links: continue
         hit_at = lambda idx: [next((idx[k]["at"] for k in link_keys(u) if k in idx), None) for u in links]
         own_hits = hit_at(own)
@@ -2784,8 +2810,8 @@ def is_blocked_header(name):
     return k in BLOCKED_HEADER_EXACT or any(k.startswith(pre) for pre in BLOCKED_HEADER_PREFIXES)
 
 SOURCE_TYPES = {
-    "rss": {"req": [], "opt": ["url", "urls", "match", "exclude", "source_match", "max_bytes"],
-            "doc": "RSS, Atom, or RDF feed(s): `url` or `urls` (up to 20); case-insensitive Python regexes `match`, `exclude`, `source_match`; optional `max_bytes` (default 15 MB, max 25 MB); pushable via Tail Slap"},
+    "rss": {"req": [], "opt": ["url", "urls", "match", "exclude", "source_match", "headers", "max_bytes"],
+            "doc": "RSS, Atom, or RDF feed(s): `url` or `urls` (up to 20); case-insensitive Python regexes `match`, `exclude`, `source_match`; optional non-secret `headers` (e.g. SEC-compliant User-Agent); optional `max_bytes` (default 15 MB, max 25 MB); pushable via Tail Slap"},
     "json": {"req": ["url"], "opt": ["items_path", "id_field", "title_field", "url_field", "date_field", "content_field", "match", "exclude", "value_path", "ref_path", "threshold_pct", "label", "link_url", "headers", "max_bytes"],
              "doc": "HTTP JSON API endpoint: list mode (`items_path` + field names + optional `match`/`exclude`) OR numeric threshold mode (`value_path` + `threshold_pct` + optional `ref_path`/`label`/`link_url`); optional non-secret `headers`; pushable via Tail Slap"},
     "url": {"req": ["url"], "opt": ["pattern"],
@@ -2825,7 +2851,8 @@ EXT_SCHEMA = {
             "headers": {"type": "object"},
             "push": {"type": "object", "additionalProperties": False, "properties": {
                 "every_min": {"type": "integer", "minimum": 10, "maximum": 1440}, "min_gap_min": {"type": "integer", "minimum": 0, "maximum": 1440},
-                "hours": {"type": "string", "pattern": HOURS_LIST_RE}, "days": {"type": "string", "maxLength": 40}}},
+                "hours": {"type": "string", "pattern": HOURS_LIST_RE}, "days": {"type": "string", "maxLength": 40},
+                "urgent": {"type": "string", "maxLength": 2000}}},
             "command": {"type": "string", "maxLength": 1000}, "timeout": {"type": "integer", "minimum": 1, "maximum": 300},
             "env_allow": {"type": "array", "maxItems": 16, "items": {"type": "string", "pattern": r"^[A-Za-z_][A-Za-z0-9_]{0,63}$"}},
             "plugin": {"type": "string", "minLength": 1, "maxLength": 80}, "how": {"type": "string", "maxLength": 400}, "format": {"type": "string", "maxLength": 80},
@@ -2957,17 +2984,21 @@ def ext_errors(e, c=None):
                 if isinstance(src.get(k), str) and src[k]:
                     try: re.compile(src[k])
                     except re.error as x: errs.append(f"{path}.{k}: bad regex ({x})")
-            if isinstance(src.get("headers"), dict):
-                if len(src["headers"]) > 10: errs.append(f"{path}.headers: at most 10 headers")
-                for hk, hv in src["headers"].items():
-                    if not isinstance(hk, str) or not isinstance(hv, str) or "\n" in hk or "\r" in hk or "\n" in hv or "\r" in hv:
-                        errs.append(f"{path}.headers.{hk}: header names and values must be single-line strings")
-                    elif is_blocked_header(hk):
-                        errs.append(f"{path}.headers.{hk}: auth/secret headers are not allowed in tracker.json (use a read-only connector via bot_fetch or a command script)")
+        if t in ("rss", "json") and isinstance(src.get("headers"), dict):
+            if len(src["headers"]) > 10: errs.append(f"{path}.headers: at most 10 headers")
+            for hk, hv in src["headers"].items():
+                if not isinstance(hk, str) or not isinstance(hv, str) or "\n" in hk or "\r" in hk or "\n" in hv or "\r" in hv:
+                    errs.append(f"{path}.headers.{hk}: header names and values must be single-line strings")
+                elif is_blocked_header(hk):
+                    errs.append(f"{path}.headers.{hk}: auth/secret headers are not allowed in tracker.json (use a read-only connector via bot_fetch or a command script)")
         if "push" in src and t not in PUSH_TYPES: errs.append(f"{path}.push: Tail Slap can push {', '.join(PUSH_TYPES)} sources, not {t}")
-        if isinstance(src.get("push"), dict) and isinstance(src["push"].get("days"), str) and src["push"]["days"]:
-            try: parse_days(src["push"]["days"])
-            except (ValueError, argparse.ArgumentTypeError) as x: errs.append(f"{path}.push.days: {x}")
+        if isinstance(src.get("push"), dict):
+            if isinstance(src["push"].get("days"), str) and src["push"]["days"]:
+                try: parse_days(src["push"]["days"])
+                except (ValueError, argparse.ArgumentTypeError) as x: errs.append(f"{path}.push.days: {x}")
+            if isinstance(src["push"].get("urgent"), str) and src["push"]["urgent"]:
+                try: re.compile(src["push"]["urgent"])
+                except re.error as x: errs.append(f"{path}.push.urgent: bad regex ({x})")
     cn = set()
     for i, call in enumerate(e.get("calls") or []):
         if isinstance(call, dict):
@@ -3226,8 +3257,11 @@ def items_url(slug, src, dry=False):
 def items_rss(src, partial_errs=None):
     urls = src.get("urls") or [src["url"]]; items, errs = [], []
     lim = int(src.get("max_bytes") or 15_000_000)
+    hdrs = None
+    if isinstance(src.get("headers"), dict):
+        hdrs = {k: v for k, v in src["headers"].items() if isinstance(k, str) and isinstance(v, str) and not is_blocked_header(k)}
     for u in urls:
-        try: items += items_feed(u, limit=lim)
+        try: items += items_feed(u, limit=lim, headers=hdrs)
         except Exception as ex: errs.append(f"{safe_url(u)[:80]}: {ex.__class__.__name__}: {scrub(str(ex))}"[:200])
     if errs and len(errs) == len(urls): raise ValueError("; ".join(errs[:3]))
     if errs and partial_errs is not None: partial_errs.extend(errs)
@@ -3257,9 +3291,9 @@ def canon_url(u):
     kept = [(k, v) for k, v in q if not k.lower().startswith("utm_") and k.lower() not in TRACKING_PARAMS and k.lower() not in extra]
     return urllib.parse.urlunsplit((sp.scheme.lower(), sp.netloc.lower(), sp.path, urllib.parse.urlencode(kept), ""))
 
-def items_feed(url, limit=15_000_000):
+def items_feed(url, limit=15_000_000, headers=None):
     import xml.etree.ElementTree as ET
-    root = ET.fromstring(fetch_bytes(url, limit=limit, strict_limit=True)); A = "{http://www.w3.org/2005/Atom}"; items = []
+    root = ET.fromstring(fetch_bytes(url, headers=headers, limit=limit, strict_limit=True)); A = "{http://www.w3.org/2005/Atom}"; items = []
     def outlet(el):
         for ch in el:
             if ch.tag.split("}")[-1].lower() in ("source", "news:source") and (ch.text or "").strip(): return ch.text.strip()
@@ -3538,10 +3572,25 @@ def cmd_source(a):
         out({"slug": a.slug, "dry_run": True, "sources": new_all, "errors": errors, **({"partial_errors": partial_all} if partial_all else {}), "skipped": skipped, "bot_sources_due": bot_due})
         if errors and not new_all: sys.exit(1)
         return
-    s = st(a.slug); fresh = {e_["event_id"] for e_ in new_all}
-    still = [{"event_id": x, **(s.get("pending_info") or {}).get(x, {})} for x in s.get("pending", []) if x.startswith("src:") and x not in fresh]
+    # Claim surfaced pending items (~10 min) so a concurrent wake does not alert the same item twice.
+    now_iso = now().isoformat(timespec="minutes")
+    claim_until = (now() + dt.timedelta(minutes=PENDING_CLAIM_MIN)).isoformat(timespec="minutes")
+    with state_lock(a.slug):
+        s = st(a.slug); info = s.setdefault("pending_info", {}); fresh = {e_["event_id"] for e_ in new_all}
+        still, claim_ids = [], list(fresh)
+        for x in s.get("pending", []):
+            if not x.startswith("src:") or x in fresh: continue
+            inf = info.get(x) or {}
+            cu = inf.get("claim_until") or ""
+            if cu and cu > now_iso: continue  # claimed by another wake
+            still.append({"event_id": x, **inf}); claim_ids.append(x)
+        for eid in claim_ids:
+            slot = info.setdefault(eid, {})
+            slot["claim_until"] = claim_until; slot["claimed_at"] = now_iso
+        save(p(a.slug, "state.json"), s)
     out({"slug": a.slug, "new_events": new_all, "baselined": base_all, "errors": errors, **({"partial_errors": partial_all} if partial_all else {}), "skipped": skipped, "bot_sources_due": bot_due,
-         "still_pending": still[-50:], **({"still_pending_total": len(still)} if len(still) > 50 else {})})
+         "still_pending": still[-50:], **({"still_pending_total": len(still)} if len(still) > 50 else {}),
+         "claimed": len(claim_ids), "claim_until": claim_until})
     if errors and not new_all: sys.exit(1)
 
 def bot_source_how(slug, src):
@@ -3782,9 +3831,9 @@ def relay_sched(c):
         pu = src["push"]; t_ = src["type"]
         base = {"name": src["name"], "every_min": pu.get("every_min", 10), "tz": tz,
                 **({"min_gap_min": pu["min_gap_min"]} if "min_gap_min" in pu else {}), **({"hours": pu["hours"]} if pu.get("hours") else {}),
-                **({"days": pu["days"]} if pu.get("days") else {})}
+                **({"days": pu["days"]} if pu.get("days") else {}), **({"urgent": pu["urgent"]} if pu.get("urgent") else {})}
         if t_ == "rss": pollers.append({**base, "kind": "feed", "urls": src.get("urls") or [src["url"]],
-                                        **{k: src[k] for k in ("match", "exclude", "source_match") if src.get(k)}})
+                                        **{k: src[k] for k in ("match", "exclude", "source_match", "headers") if src.get(k)}})
         elif t_ == "url": pollers.append({**base, "kind": "url", "url": src["url"],
                                           **({"pattern": src["pattern"]} if src.get("pattern") else {})})
         elif t_ == "json": pollers.append({**base, "kind": "json", "url": src["url"],
@@ -3819,6 +3868,9 @@ def cmd_relay(a):
         vnum = tuple(int(x) for x in ver_str.split(".")) if ver_str and all(x.isdigit() for x in ver_str.split(".")) else None
         if vnum and vnum < (1, 0, 0) and any(p_.get("kind") in ("url", "json") for p_ in sc["pollers"]):
             die(f"Tail Slap {ver_str} does not support url/json push pollers (requires Tail Slap 1.0.0+); redeploy with `python3 {RELAY_PY} deploy` first")
+        needs_102 = any(p_.get("urgent") or (p_.get("kind") == "feed" and p_.get("headers")) for p_ in sc["pollers"])
+        if vnum and vnum < (1, 0, 2) and needs_102:
+            die(f"Tail Slap {ver_str} does not support feed headers or push.urgent (requires Tail Slap 1.0.2+); redeploy with `python3 {RELAY_PY} deploy` first")
         r = subprocess.run([sys.executable, RELAY_PY, "sched", "put", mid, "--file", "-"], input=json.dumps(sc), capture_output=True, text=True, timeout=60)
     else:
         r = subprocess.run([sys.executable, RELAY_PY, "sched", "rm", mid], capture_output=True, text=True, timeout=60)
@@ -3861,7 +3913,8 @@ def main():
     b.add_argument("--use", type=int, default=0); b.add_argument("--event", help="event id: enforces the per-event cap (x: x_reads_per_event; call: limits.per_event)"); b.set_defaults(f=cmd_budget)
     r = sp.add_parser("report"); r.add_argument("slug"); r.add_argument("file"); r.add_argument("--kind", choices=list(REPORT_KINDS))
     r.add_argument("--shadow", action="store_true", help="adopted story in its parallel run: archive the draft, send nothing, stamp nothing")
-    r.add_argument("--strict", action="store_true", help="refuse to archive if lint reports any problem (hard-floor problems always block)"); r.set_defaults(f=cmd_report)
+    r.add_argument("--strict", action="store_true", help="refuse to archive if lint reports any problem (hard-floor problems always block)")
+    r.add_argument("--allow-repeat", action="store_true", help="allow alert links already present in sent.jsonl (default: block duplicates)"); r.set_defaults(f=cmd_report)
     ad = sp.add_parser("adopt", help="adopt an existing bot (with --monitor ID or --no-monitor; never creates a monitor)")
     ad.add_argument("slug"); ad.add_argument("--monitor", help="existing Parallel monitor id (monitor_...); omit with --no-monitor")
     ad.add_argument("--no-monitor", action="store_true", help="enroll a monitor-free bot (e.g. a reading list or custom bot)")

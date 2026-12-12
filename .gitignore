@@ -1,6 +1,7 @@
 __pycache__/
 *.pyc
 node_modules/
+package-lock.json
 .wrangler/
 .dev.vars
 wrangler.jsonc

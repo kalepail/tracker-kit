@@ -47,8 +47,9 @@ let [s, b, res] = await run(req(), { DEDUP }); assert.equal(s, 503); assert.deep
 [s] = await run(new Request("https://relay.test/x", { method: "PUT" })); assert.equal(s, 405); ok("non-POST -> 405");
 assert.equal(calls.length, 0);
 assert.ok(kv.has("last-error") && JSON.parse(kv.get("last-error")).what.includes("stale timestamp"));
-assert.deepEqual([...kv.keys()], ["last-error"]); kv.delete("last-error");
-ok("nothing forwarded or stored for rejects (valid-HMAC stale timestamp logged to last-error only)");
+assert.ok(kv.has("last-errors") && JSON.parse(kv.get("last-errors")).length >= 1);
+assert.deepEqual([...kv.keys()].sort(), ["last-error", "last-errors"]); kv.delete("last-error"); kv.delete("last-errors");
+ok("nothing forwarded or stored for rejects (valid-HMAC stale timestamp logged to last-error + last-errors ring)");
 [s, b] = await run(req({ age: 350, mon: "monitor_tol", meta: { tracker: "tol" } }), { ...env, WEBHOOK_TOLERANCE_S: "600" }); assert.equal(s, 200); assert.equal(b.forwarded, true);
 kv.delete("seen:monitor_tol"); kv.delete("idx:seen"); kv.delete("last-forward"); for (const k of [...kv.keys()]) if (k.startsWith("wh:")) kv.delete(k); calls.length = 0; ok("configurable WEBHOOK_TOLERANCE_S respected");
 

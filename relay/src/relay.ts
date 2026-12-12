@@ -20,7 +20,7 @@
 
 import { dropSched, liveness, schedHealth, validate } from "./sched";
 
-export const RELAY_VERSION = "1.0.1";
+export const RELAY_VERSION = "1.0.2";
 
 export interface Env {
   DEDUP: KVNamespace;
@@ -186,8 +186,23 @@ export function staleAfterH(freq_h: number): number { return Math.max(2 * freq_h
 export function freqH(meta: any): number {
   const n = Number(meta?.freq_h); return Number.isFinite(n) && n > 0 ? n : DEFAULT_FREQ_H;
 }
+export const ERROR_RING_N = 20;
+export const ERROR_HEALTH_N = 5;
+/** Keep last-error (BC) plus a ring buffer of the last N errors with timestamps for admin health. */
 export async function setLastError(env: Env, what: string): Promise<void> {
-  await env.DEDUP.put("last-error", JSON.stringify({ at: new Date().toISOString(), what }));
+  const entry = { at: new Date().toISOString(), what };
+  await env.DEDUP.put("last-error", JSON.stringify(entry));
+  let ring: { at: string; what: string }[] = [];
+  try {
+    const raw = await env.DEDUP.get("last-errors");
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) ring = parsed.filter((x: any) => x && typeof x.at === "string" && typeof x.what === "string");
+    }
+  } catch { /* rebuild below */ }
+  ring.push(entry);
+  if (ring.length > ERROR_RING_N) ring = ring.slice(-ERROR_RING_N);
+  await env.DEDUP.put("last-errors", JSON.stringify(ring));
 }
 
 // POST the doorbell to the routine. Returns null on success, an error string otherwise. Never throws for HTTP errors.
@@ -251,7 +266,7 @@ export async function health(env: Env): Promise<Response> {
 export async function adminHealth(env: Env, now = Date.now(), rescan = false): Promise<Response> {
   const missing = missingSecrets(env);
   let kv = "ok"; let monitors = 0; let routes = 0; const stale: string[] = []; const heartbeats: Record<string, string> = {};
-  let lastForward: unknown = null; let lastError: unknown = null; let schedules: Record<string, unknown> = {};
+  let lastForward: unknown = null; let lastError: unknown = null; let lastErrors: unknown[] = []; let lastErrorsCount = 0; let schedules: Record<string, unknown> = {};
   try {
     const seenIds = await readIndex(env, IDX_SEEN, "seen:", rescan);
     for (const mid of seenIds) {
@@ -264,11 +279,19 @@ export async function adminHealth(env: Env, now = Date.now(), rescan = false): P
     for (const mid of routeIds) { if (await getRoute(env, mid)) routes++; }
     const lf = await env.DEDUP.get("last-forward"); lastForward = lf ? JSON.parse(lf) : null;
     const le = await env.DEDUP.get("last-error"); lastError = le ? JSON.parse(le) : null;
+    try {
+      const raw = await env.DEDUP.get("last-errors");
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) { lastErrorsCount = parsed.length; lastErrors = parsed.slice(-ERROR_HEALTH_N); }
+      }
+    } catch { lastErrors = []; lastErrorsCount = 0; }
     schedules = await schedHealth(env, rescan);
   } catch (e: any) { kv = `error: ${e?.message ?? "kv probe failed"}`; }
   const ok = missing.length === 0 && kv === "ok";
   return json(ok ? 200 : 503, { ok, version: RELAY_VERSION, missing, modes: modes(env), kv, monitors, routes, stale, heartbeats,
-    schedules, triggers_ready: !!env.PARALLEL_API_KEY, tolerance_s: toleranceS(env), last_forward: lastForward, last_error: lastError });
+    schedules, triggers_ready: !!env.PARALLEL_API_KEY, tolerance_s: toleranceS(env), last_forward: lastForward, last_error: lastError,
+    last_errors: lastErrors, last_errors_count: lastErrorsCount });
 }
 
 // POST /admin/routes, Authorization: Bearer <RELAY_ADMIN_KEY>. Body {op: health|put|get|del|list|ping|sched_put|sched_get|sched_del, ...}.

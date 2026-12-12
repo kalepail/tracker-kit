@@ -42,6 +42,9 @@ assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "rss
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "sec_edgar" }] }), /kind/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "price" }] }), /kind/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "x_profiles" }] }), /kind/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], headers: { Authorization: "Bearer x" } }] }), /disallowed header/);
+assert.ok(S.validate({ tracker: "x", pollers: [{ name: "edgar", kind: "feed", urls: ["https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001045810&output=atom"], headers: { "User-Agent": "NVDA Watch contact@example.com" }, match: "10-[KQ]|8-K", exclude: "\\bForm 4\\b" }] }));
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], urgent: "(" }] }), /Invalid regular expression|urgent/);
 assert.throws(() => S.validate({ tracker: "x" }), /nothing to schedule/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["http://a.test/x"] }] }), /https/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "u", kind: "url", url: "http://a.test/page" }] }), /https/);
@@ -55,7 +58,7 @@ assert.deepEqual([...S.parseHours("7,9,11-12")], [7, 9, 11, 12]); assert.deepEqu
 assert.equal(S.local(Date.parse("2026-12-10T15:30:00Z")).hour, 15);
 assert.equal(S.local(Date.parse("2026-12-10T15:30:00Z"), "America/New_York").hour, 10);
 assert.equal(S.local(Date.parse("2026-12-10T15:30:00Z"), "Asia/Tokyo").hour, 0);
-ok("schedule validation rejects junk hours, legacy/unknown kinds, http URLs, mismatched value_path/threshold_pct, auth headers; local() defaults to UTC");
+ok("schedule validation rejects junk hours, legacy/unknown kinds, http URLs, mismatched value_path/threshold_pct, auth headers; accepts feed headers + urgent; local() defaults to UTC");
 
 // --- admin
 const sched = { tracker: "story-s", trigger: { hours: "8,10", minute: 0, tz: "America/New_York" }, pollers: [
@@ -302,6 +305,109 @@ await assert.rejects(
   S.runPoller(env, M, { tracker: "x" }, { name: "priv", kind: "json", url: "https://api.example.org/private" }, ET("2026-12-10T14:10:00")),
   (err) => /api\.example\.org HTTP 403$/.test(err.message)
 );
-ok("getText(): HTTP 403 x-ratelimit-remaining=0 and HTTP 429 surface rate-limited hint (no 4xx retry); plain 403 stays plain");
+ok("getText(): HTTP 403 x-ratelimit-remaining=0 and HTTP 429 surface rate-limit hint (no 4xx retry); plain 403 stays plain");
+
+// --- v1.0.2: feed custom User-Agent (SEC EDGAR atom), urgent bypass, coalesce, threshold 2-strike, error ring
+{
+  const M_ED = "monitor_edgar";
+  await A({ op: "put", monitor_id: M_ED, url: "https://bot.test/edgar", key: "sk_ed_xx", tracker: "edgar" });
+  const edP = { name: "sec-edgar", kind: "feed", urls: ["https://www.sec.gov/cgi-bin/browse-edgar?CIK=0001045810&output=atom"],
+    headers: { "User-Agent": "NVDA Watch contact@example.com" }, match: "10-Q|8-K|10-K", exclude: "\\bForm 4\\b", every_min: 10 };
+  const edSch = { tracker: "edgar", pollers: [edP] };
+  const atom = (items) => `<feed xmlns="http://www.w3.org/2005/Atom">${items.map(([id, t]) =>
+    `<entry><title>${t}</title><id>${id}</id><link rel="alternate" href="https://www.sec.gov/${id}"/></entry>`).join("")}</feed>`;
+  web.feed[edP.urls[0]] = atom([["a1", "10-Q NVIDIA CORP"]]);
+  const tEd = ET("2026-12-10T16:00:30");
+  calls.length = 0;
+  assert.equal(await S.runPoller(env, M_ED, edSch, edP, tEd), "none");
+  assert.equal(calls[0].init.headers["user-agent"], "NVDA Watch contact@example.com");
+  web.feed[edP.urls[0]] = atom([["a1", "10-Q NVIDIA CORP"], ["a2", "8-K NVIDIA CORP"], ["a3", "Form 4 NVIDIA CORP"]]);
+  assert.equal(await S.runPoller(env, M_ED, edSch, edP, tEd + 600_000), "rang sec-edgar");
+  assert.equal(rings().at(-1).count, 1);
+  ok("v1.0.2 feed headers: SEC atom User-Agent sent; match/exclude keep 8-K and drop Form 4");
+}
+
+{
+  const M_U = "monitor_urgent";
+  await A({ op: "put", monitor_id: M_U, url: "https://bot.test/urg", key: "sk_ug_xx", tracker: "urg" });
+  const uP = { name: "news", kind: "feed", urls: ["https://feeds.test/urg"], match: "nvidia|nvda",
+    urgent: "10-Q|8-K|guidance|resign|CEO", every_min: 10, min_gap_min: 120, hours: "8-18", tz: "America/New_York" };
+  const uSch = { tracker: "urg", pollers: [uP] };
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"]]);
+  const tU = ET("2026-12-10T10:00:30"); // inside hours
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, tU), "none");
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"]]);
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, tU + 600_000), "rang news");
+  const beforeU = rings().length;
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"]]);
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, tU + 1_200_000), "held 1"); // inside min_gap, non-urgent
+  assert.equal(rings().length, beforeU);
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"], ["u3", "NVIDIA files 10-Q", "Blog"]]);
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, tU + 1_800_000), "rang news"); // urgent bypasses gap
+  assert.equal(rings().at(-1).count, 2); // held non-urgent + urgent
+  // Outside hours: non-urgent idle-path still polls when urgent is configured; only urgent rings
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"], ["u3", "NVIDIA files 10-Q", "Blog"], ["u4", "Nvidia night rumor", "Blog"]]);
+  const night = ET("2026-12-10T23:00:30");
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, night), "none"); // non-urgent only at night
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"], ["u3", "NVIDIA files 10-Q", "Blog"], ["u4", "Nvidia night rumor", "Blog"], ["u5", "NVIDIA 8-K accepted", "Blog"]]);
+  assert.equal(await S.runPoller(env, M_U, uSch, uP, night + 600_000), "rang news");
+  assert.equal(rings().at(-1).count, 1);
+  ok("v1.0.2 urgent: bypasses min_gap_min and hours; non-urgent still respects both");
+}
+
+{
+  const M_C = "monitor_coal";
+  await A({ op: "put", monitor_id: M_C, url: "https://bot.test/coal", key: "sk_co_xx", tracker: "coal" });
+  const newsP = { name: "news", kind: "feed", urls: ["https://feeds.test/c1"], match: "release", every_min: 10, min_gap_min: 0 };
+  const pageP = { name: "page", kind: "url", url: "https://status.example.org/coal", every_min: 10 };
+  const cSch = { tracker: "coal", pollers: [newsP, pageP] };
+  await A({ op: "sched_put", monitor_id: M_C, sched: cSch });
+  web.feed["https://feeds.test/c1"] = rss([["c0", "Release zero", "Blog"]]);
+  web.pages["https://status.example.org/coal"] = "<html><body>ok</body></html>";
+  const tC = ET("2026-12-10T12:00:30");
+  await S.runSchedules(env, tC); // seed
+  web.feed["https://feeds.test/c1"] = rss([["c0", "Release zero", "Blog"], ["c1", "Release one", "Blog"]]);
+  web.pages["https://status.example.org/coal"] = "<html><body>outage</body></html>";
+  calls.length = 0;
+  await S.runSchedules(env, tC + 600_000);
+  const botRings = rings().filter((x) => x.type === "source.new" && x.tracker === "coal");
+  assert.equal(botRings.length, 1);
+  assert.ok(Array.isArray(botRings[0].sources) && botRings[0].sources.length === 2);
+  assert.equal(botRings[0].source, "news");
+  assert.deepEqual(botRings[0].sources.map((x) => x.name).sort(), ["news", "page"]);
+  ok("v1.0.2 coalesce: two pollers in one tick produce one source.new with sources[]");
+}
+
+{
+  const M_TH = "monitor_thr2";
+  await A({ op: "put", monitor_id: M_TH, url: "https://bot.test/th2", key: "sk_th_xx", tracker: "th2" });
+  const thP = { name: "metric", kind: "json", url: "https://flaky-metric.example.org/m.json", value_path: "v", ref_path: "base", threshold_pct: 5 };
+  const thSch = { tracker: "th2", pollers: [thP] };
+  web.json["https://flaky-metric.example.org/m.json"] = { base: 100, v: 100 };
+  const tTh = ET("2026-12-10T11:00:30");
+  assert.equal(await S.runPoller(env, M_TH, thSch, thP, tTh), "none");
+  web.down.add("flaky-metric.example.org");
+  await assert.rejects(S.runPoller(env, M_TH, thSch, thP, tTh + 600_000), /metric:/);
+  let stTh = JSON.parse(kv.get(`poll:${M_TH}:metric`));
+  assert.equal(stTh.err, null); // first failure: err_n=1, no err flag
+  assert.equal(stTh.err_n, 1);
+  await assert.rejects(S.runPoller(env, M_TH, thSch, thP, tTh + 1_200_000), /metric:/);
+  stTh = JSON.parse(kv.get(`poll:${M_TH}:metric`));
+  assert.match(stTh.err, /503|HTTP/);
+  assert.equal(stTh.err_n, 2);
+  web.down.delete("flaky-metric.example.org");
+  ok("v1.0.2 threshold 2-strike: first failure keeps err null; second sets err");
+}
+
+{
+  await R.setLastError(env, "first boom");
+  await R.setLastError(env, "second boom");
+  const [hs, hh] = await A({ op: "health" });
+  assert.equal(hs, 200);
+  assert.equal(hh.last_error.what, "second boom");
+  assert.ok(Array.isArray(hh.last_errors) && hh.last_errors.length >= 2);
+  assert.equal(hh.last_errors_count >= 2, true);
+  ok("v1.0.2 error ring: last-errors buffer surfaced in admin health (keeps last_error for BC)");
+}
 
 console.log(`all ${n} schedule tests passed`);

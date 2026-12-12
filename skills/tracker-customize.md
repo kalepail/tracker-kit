@@ -1,6 +1,6 @@
 ---
 name: tracker-customize
-kit_version: v1.0.2
+kit_version: v1.0.3
 description: >-
   Add or tune optional modules on any story: generic HTTP/script/bot sources
   (rss, json, url, command, x_search, bot_fetch), living interest profiles,
@@ -9,7 +9,7 @@ description: >-
 ---
 # Customize a story
 
-Kit `v1.0.2`. `K=/workspace/trackers/kit/tracker.py`.
+Kit `v1.0.3`. `K=/workspace/trackers/kit/tracker.py`.
 Every story keeps the 5 core obligations (`CHARTER.md`); every module below is opt-in and validated before saving (`$K ext <slug> schema` prints the full JSON schema).
 
 ## Extensions (`ext`)
@@ -19,9 +19,10 @@ Every story keeps the 5 core obligations (`CHARTER.md`); every module below is o
 
 ## Generic sources & bot-owned scripts
 Every source produces normalized items `[{"id","title","url","date","content"}]` (optional `author`/`outlet`):
-- **`rss`** (kit + Tail Slap `push`): RSS, Atom, or RDF feed(s) via `url` or `urls` (up to 20), case-insensitive regexes `match`/`exclude`/`source_match`, optional `max_bytes` (default 15 MB, max 25 MB).
+- **`rss`** (kit + Tail Slap `push`): RSS, Atom, or RDF feed(s) via `url` or `urls` (up to 20), case-insensitive regexes `match`/`exclude`/`source_match`, optional non-secret `headers` (Worker `1.0.2+`; e.g. SEC `User-Agent`), optional `max_bytes` (default 15 MB, max 25 MB).
+  - *SEC EDGAR (realtime via Tail Slap):* use the company Atom feed with a declared UA (SEC returns 403 to undeclared bots). Example: `{"name":"sec-edgar","type":"rss","url":"https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001045810&owner=include&count=10&output=atom","headers":{"User-Agent":"MyBot contact@example.com"},"match":"\\b(10-K|10-Q|8-K|NT 10-Q|NT 10-K|DEF 14A|SC 13D)\\b","exclude":"\\bForm 4\\b","push":{"every_min":10}}`. Do **not** also run a local hourly `command`/fallback that alerts the same CIK — pick relay push **or** local, not both (sent.jsonl / claims catch dups, but you still pay for double wakes).
 - **`json`** (kit + Tail Slap `push`): any public HTTPS JSON API (optional non-secret `headers`, no auth/secret headers in `tracker.json`; optional `max_bytes`):
-  - *List mode:* `{"name":"releases","type":"json","url":"https://status.example.org/api/v2/incidents.json","items_path":"incidents","id_field":"id","title_field":"name","url_field":"shortlink","date_field":"updated_at","push":{"every_min":10}}` (add optional `match`/`exclude` regex strings; for GitHub releases with Tail Slap `push`, prefer `rss` on `https://github.com/<org>/<repo>/releases.atom` to avoid shared Worker-IP API rate limits).
+  - *List mode:* `{"name":"releases","type":"json","url":"https://status.example.org/api/v2/incidents.json","items_path":"incidents","id_field":"id","title_field":"name","url_field":"shortlink","date_field":"updated_at","push":{"every_min":10}}` (add optional `match`/`exclude` regex strings; for GitHub releases with Tail Slap `push`, prefer `rss` on `https://github.com/<org>/<repo>/releases.atom` to avoid shared Worker-IP API rate limits). Note: `data.sec.gov/submissions/CIK….json` is column-oriented and is **not** list-mode friendly — use the Atom `rss` shape above instead.
   - *Numeric threshold mode:* `{"name":"metric","type":"json","url":"https://...","value_path":"data.latency_ms","ref_path":"data.baseline_ms","threshold_pct":15,"label":"API latency","link_url":"https://status.example.com","push":{"every_min":10}}` (flags moves ≥ `threshold_pct` vs last alerted value or `ref_path`).
 - **`url`** (kit + Tail Slap `push`): webpage text diff or regex `pattern` extraction (`{"name":"changelog","type":"url","url":"https://...","pattern":"v[0-9]+\\.[0-9]+\\.[0-9]+","push":{"every_min":30}}`).
 - **`command`** (kit-run, upgrade-safe scripts): place per-bot scripts in `/workspace/trackers/<slug>/scripts/` and add `{"name":"...","type":"command","command":"python3 {scripts}/fetch.py","timeout":30}` (supports `{scripts}`, `{story}`, `{kit}`). `install.sh` swaps only `kit/`, so bot scripts survive upgrades. Runs with a scrubbed allow-listed env (`PATH`, `HOME`, `USER`, `LANG`, `TZ`, `TMPDIR`, `PYTHON*`, `TRACKER_*`); optional `env_allow` passes non-secret vars while blocking fleet secrets (`CLOUDFLARE_*`, `PARALLEL_*`, `RELAY_ADMIN_*`, `ROUTINE_WEBHOOK_SECRET_*`).
@@ -29,7 +30,7 @@ Every source produces normalized items `[{"id","title","url","date","content"}]`
 - **`bot_fetch`** (bot-run): plugin/connector signals or scheduled web searches (`{"name":"...","type":"bot_fetch","plugin":"...","how":"..."}`), recorded via `$K source record <slug> <name> '<json>'` (or `--empty` / `--error "<msg>"` so `orphans` tracks repeated failures).
   - *Scheduled web search (`$0` built-in):* `{"name":"web","type":"bot_fetch","every":"1d","how":"run a dated built-in web search for '<query>'; open 1-3 primary links and record opened"}` *(add `"plugin":"Parallel"` and `parallel-cli search --mode fast --max-results 5 --json` only when on-demand Parallel is approved; note `--after-date` is best-effort when pages omit `publish_date`, so verify dates on opened pages)*.
   - *Optional Parallel tools (when approved):* `parallel-cli search` (`fast ~$0.001/req`) & `extract` (`~$0.001/URL`), `parallel-cli decide` (`1.1.0+`) or raw HTTP `POST https://api.parallel.ai/v1/decisions` (`~$0.001/req` for up to 100 typed `noul`/`choice`/`score` cited checks — great for `report.signal` classifiers), `monitor --type snapshot --task-run-id <trun_...>` (structured state diffs parsed natively by `tracker.py events`), `research run --processor lite-fast` (complex baselines / weekly deep digests), `findall` (async weekly/monthly lists only, `~$0.25+/run`), and **Parallel MCP Verticals** (`find_verticals` -> `search_vertical`: `$0` PubMed/bioRxiv/ClinicalTrials; `$0.005` `products`, `flights`, `hotels`, `places`, `companies`, `people`).
-- **Cadence & `first_run`:** `"every"` controls eligibility on a wake (it does not create wakes without `push` + Tail Slap) — omit it on daily scheduled bots to avoid cron-drift skips. Preview safely with `$K source run <slug> --dry-run`. `reading-list` sources default to `"first_run": "emit"`; Watch and Custom sources default to `"first_run": "baseline"`. Adding a `push` block on `rss`, `json`, or `url` lets Tail Slap poll between sweeps (`$K relay <slug> apply`).
+- **Cadence & `first_run`:** `"every"` controls eligibility on a wake (it does not create wakes without `push` + Tail Slap) — omit it on daily scheduled bots to avoid cron-drift skips. Preview safely with `$K source run <slug> --dry-run`. `reading-list` sources default to `"first_run": "emit"`; Watch and Custom sources default to `"first_run": "baseline"`. Adding a `push` block on `rss`, `json`, or `url` lets Tail Slap poll between sweeps (`$K relay <slug> apply`). Optional `push.urgent` (Worker `1.0.2+`) is a regex for titles that bypass `min_gap_min` **and** the hours window (non-matching items still obey both).
 
 ## Living interest profile (`interests`)
 Set `interest_profile` (`{"file": "<path>/interests.md"}` or `--interest-profile default` on `new`):

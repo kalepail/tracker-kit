@@ -17,11 +17,11 @@ The owl picks up faint signals; the beaver shapes the flow: the dam is catch-up,
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.2/install.sh -o /tmp/tracker-kit-install.sh \
-  && bash /tmp/tracker-kit-install.sh v1.0.2 /workspace/trackers/kit
+curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.3/install.sh -o /tmp/tracker-kit-install.sh \
+  && bash /tmp/tracker-kit-install.sh v1.0.3 /workspace/trackers/kit
 ```
 
-This installs the pinned release `v1.0.2` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
+This installs the pinned release `v1.0.3` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
 default (`TRACKER_KIT_ALLOW_BRANCH=1` is dev-only), supports optional `TRACKER_KIT_SHA256=<sha256>` tarball pinning,
 checks every file (including `CHARTER.md` and `skills/tracker-*.md`) against `SHA256SUMS`, keeps any previous copy as
 `kit.prev-<timestamp>`, and runs the offline self-check on the new copy before swapping it in (a failed check leaves
@@ -33,10 +33,21 @@ interest profiles, and bot-owned scripts live outside it (`_setup.json`, `_relay
 `<slug>/scripts/` under `/workspace/trackers/`), so an upgrade never touches them. Every bot on the box shares one kit,
 so upgrade once.
 
-Relay version: `RELAY_VERSION` is `1.0.1` (`feed`, `json`, and `url` push pollers in `--poller-only` or `--full` mode,
-zero domain-specific code, plus `403`/`429` rate-limit diagnostics). Existing `0.6.1+` Workers stay compatible for `feed` pollers and Parallel monitor webhooks;
-redeploy (`python3 relay/relay.py deploy`, or `--poller-only`) when enabling `url` or `json` push pollers or running
-without Parallel. Routes, secrets, mode, and heartbeats carry over automatically.
+Relay version: `RELAY_VERSION` is `1.0.2` (`feed`/`json`/`url` push; feed `headers` for SEC User-Agent; `push.urgent`;
+same-tick doorbell coalesce; error ring + 2-strike threshold failures). Redeploy (`python3 relay/relay.py deploy`) to
+pick up Worker `1.0.2`. Older `1.0.0+` Workers keep working for plain `url`/`json` push; `0.6.1+` for plain `feed` +
+monitor routes. Routes, secrets, mode, and heartbeats carry over automatically.
+
+## v1.0.3: EDGAR push, urgent bypass, coalesce, duplicate guard & error ring
+
+Addresses [issue #1](https://github.com/kalepail/tracker-kit/issues/1) noise/dup tuning (P2–P4, P7 + EDGAR path):
+
+- **SEC EDGAR via feed + User-Agent:** `rss` sources (and Tail Slap `feed` pollers) accept non-secret `headers`. Use the company Atom URL (`browse-edgar?...&output=atom`) with a declared `User-Agent: "Name email@domain"` plus form-type `match`/`exclude` — SEC returns 403 to the Worker's default UA. Avoid double-counting by not also alerting the same CIK from a local hourly fallback.
+- **`push.urgent`:** optional regex; matching titles bypass `min_gap_min` **and** the hours window (non-matching items still obey both).
+- **Doorbell coalesce:** pollers for one story that would ring in the same tick (or within ~60s) merge into one `source.new` with `sources: [{name, kind, count}]` (keeps `source`/`count` for BC).
+- **Duplicate guard:** `report --kind alert` blocks links already in the story's `sent.jsonl` (exit 3); `--allow-repeat` overrides; Yahoo/Google quote pages exempt. `source run` claims pending items for ~10 minutes so concurrent wakes cannot both alert the same item.
+- **Error ring + 2-strike thresholds:** admin health exposes `last_errors` (last 5 of a 20-deep ring); json `value_path` pollers set `err` only after 2 consecutive failures.
+- **Tail Slap Worker `1.0.2`** (redeploy required for the relay-side changes above).
 
 ## v1.0.2: Source-error pruning, log-line hardening & cross-bot digest dedup
 
