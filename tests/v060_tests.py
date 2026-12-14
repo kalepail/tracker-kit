@@ -181,7 +181,13 @@ def run(check, Env, TK):
         big_batch = json.dumps([{"id": f"item-{i}", "title": f"Item {i}", "url": f"https://example.com/i/{i}"} for i in range(260)])
         R("ext", "free-bot", "add", "sources", json.dumps({"name": "bulk", "type": "bot_fetch", "first_run": "emit"}))
         R("source", "record", "free-bot", "bulk", big_batch)
-        st_bulk = json.load(open(os.path.join(T, "free-bot", "state.json")))
+        sf_bulk = os.path.join(T, "free-bot", "state.json")
+        st_bulk = json.load(open(sf_bulk))
+        # Expire initial claim leases from `source record` so `source run` exercises still_pending pagination
+        for inf in (st_bulk.get("pending_info") or {}).values():
+            if isinstance(inf, dict) and "claim_until" in inf:
+                inf["claim_until"] = "2020-01-01T00:00:00+00:00"
+        json.dump(st_bulk, open(sf_bulk, "w"))
         code_sr, d_sr, *_ = R("source", "run", "free-bot", "--name", "bulk")
         check("v0.6.1 P0-4: non-watch pending queue caps at 200 and source run caps still_pending to 50 with still_pending_total",
               len([x for x in st_bulk["pending"] if x.startswith("src:")]) == 200

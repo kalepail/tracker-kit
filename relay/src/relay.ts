@@ -189,20 +189,34 @@ export function freqH(meta: any): number {
 export const ERROR_RING_N = 20;
 export const ERROR_HEALTH_N = 5;
 /** Keep last-error (BC) plus a ring buffer of the last N errors with timestamps for admin health. */
-export async function setLastError(env: Env, what: string): Promise<void> {
-  const entry = { at: new Date().toISOString(), what };
-  await env.DEDUP.put("last-error", JSON.stringify(entry));
-  let ring: { at: string; what: string }[] = [];
+export async function setLastErrors(env: Env, whats: string[]): Promise<void> {
+  if (!whats.length) return;
+  const at = new Date().toISOString();
+  const entries = whats.map((what) => ({ at, what }));
   try {
-    const raw = await env.DEDUP.get("last-errors");
-    if (raw) {
+    await env.DEDUP.put("last-error", JSON.stringify(entries[entries.length - 1]));
+  } catch { /* best-effort */ }
+  let raw: string | null;
+  try {
+    raw = await env.DEDUP.get("last-errors");
+  } catch {
+    return; // transient KV read failure: preserve existing ring history
+  }
+  let ring: { at: string; what: string }[] = [];
+  if (raw) {
+    try {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed)) ring = parsed.filter((x: any) => x && typeof x.at === "string" && typeof x.what === "string");
-    }
-  } catch { /* rebuild below */ }
-  ring.push(entry);
+    } catch { /* corrupt JSON: rebuild cleanly */ }
+  }
+  ring.push(...entries);
   if (ring.length > ERROR_RING_N) ring = ring.slice(-ERROR_RING_N);
-  await env.DEDUP.put("last-errors", JSON.stringify(ring));
+  try {
+    await env.DEDUP.put("last-errors", JSON.stringify(ring));
+  } catch { /* best-effort: diagnostic ring failures must never abort delivery or sibling monitors */ }
+}
+export async function setLastError(env: Env, what: string): Promise<void> {
+  return setLastErrors(env, [what]);
 }
 
 // POST the doorbell to the routine. Returns null on success, an error string otherwise. Never throws for HTTP errors.

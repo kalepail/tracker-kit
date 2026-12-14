@@ -10,7 +10,7 @@ import json, os, time, py_compile, shutil, subprocess, sys, tempfile
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TK = os.path.join(KIT, "tracker.py")
-FILES = ["tracker.py", "xfilter.py", "sign_probe.py", "install.sh", "VERSION", "CHARTER.md", "relay/relay.py", "relay/src/index.ts", "relay/src/relay.ts", "relay/test/run.mjs",
+FILES = ["tracker.py", "xfilter.py", "sign_probe.py", "install.sh", "VERSION", "CHARTER.md", "AGENTS.md", "relay/relay.py", "relay/src/index.ts", "relay/src/relay.ts", "relay/test/run.mjs",
          "relay/package.json", "relay/wrangler.jsonc.example", "templates/child-description.md", "templates/child-brief.md", "templates/adopt-brief.md", "templates/enroll-brief.md",
          "relay/src/sched.ts", "relay/test/sched.mjs", "templates/cutover-brief.md",
          "skills/tracker-onboarding.md", "skills/tracker-intake.md", "skills/tracker-child.md", "skills/tracker-run.md", "skills/tracker-report.md",
@@ -168,6 +168,27 @@ def selfcheck():
             if not os.path.isfile(fp) or _hl.sha256(open(fp, "rb").read()).hexdigest() != want:
                 bad_sums.append(rel)
         check("SHA256SUMS digests match kit files on disk", not bad_sums, bad_sums)
+    # Anti-overfit regression check (AGENTS.md): core shipped files must stay domain- and owner-agnostic
+    import re as _re_of
+    overfit_pat = _re_of.compile(
+        r"(?i)\b0001045810\b|browse-edgar|sec-edgar|\bsec_edgar\b|finance\.yahoo\.com|google\.com/finance|farside|NVDA Watch|Crypto Watch|PQC Watch|World Watch|tyler@"
+    )
+    core_files = [
+        "tracker.py", "xfilter.py", "CHARTER.md", "AGENTS.md", "README.md",
+        "relay/src/index.ts", "relay/src/relay.ts", "relay/src/sched.ts",
+    ]
+    for sub in ("skills", "templates"):
+        sd = os.path.join(KIT, sub)
+        if os.path.isdir(sd):
+            core_files += [os.path.join(sub, fn) for fn in sorted(os.listdir(sd)) if fn.endswith(".md")]
+    leaks = []
+    for rel in core_files:
+        fp = os.path.join(KIT, rel)
+        if not os.path.isfile(fp): continue
+        txt = open(fp, encoding="utf-8", errors="replace").read()
+        m_of = overfit_pat.search(txt)
+        if m_of: leaks.append(f"{rel}:{m_of.group(0)}")
+    check("core files stay domain-agnostic (no personal/vertical overfit leaks)", not leaks, leaks)
 
 def full():
     e = Env()

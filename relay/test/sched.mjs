@@ -10,9 +10,10 @@ let n = 0; const ok = (m) => console.log(`ok s${++n} ${m}`);
 const kv = new Map(); let puts = 0; let lists = 0;
 const DEDUP = { get: async (k) => kv.get(k) ?? null, put: async (k, v) => { puts++; kv.set(k, v); }, delete: async (k) => { kv.delete(k); },
   list: async ({ prefix = "" } = {}) => { lists++; return { keys: [...kv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }; } };
-const calls = []; const web = { trigger: 200, feed: {}, pages: {}, json: {}, routine: 200, down: new Set(), flakyOnce: new Set(), bodyTimeoutOnce: new Set(), rateLimited: {} };
+const calls = []; const web = { trigger: 200, feed: {}, pages: {}, json: {}, routine: 200, down: new Set(), flakyOnce: new Set(), bodyTimeoutOnce: new Set(), rateLimited: {}, delayMs: {} };
 globalThis.fetch = async (u, init = {}) => {
   u = String(u); const host = new URL(u).host; calls.push({ url: u, init });
+  if (web.delayMs[u]) await new Promise((r) => setTimeout(r, web.delayMs[u]));
   if (web.flakyOnce.delete(host)) throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
   if (web.down.has(host)) return new Response("x", { status: 503 });
   if (web.rateLimited[u]) {
@@ -43,8 +44,15 @@ assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "sec
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "price" }] }), /kind/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "x_profiles" }] }), /kind/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], headers: { Authorization: "Bearer x" } }] }), /disallowed header/);
-assert.ok(S.validate({ tracker: "x", pollers: [{ name: "edgar", kind: "feed", urls: ["https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001045810&output=atom"], headers: { "User-Agent": "NVDA Watch contact@example.com" }, match: "10-[KQ]|8-K", exclude: "\\bForm 4\\b" }] }));
+assert.ok(S.validate({ tracker: "x", pollers: [{ name: "notices", kind: "feed", urls: ["https://notices.example.org/feed.atom"], headers: { "User-Agent": "TrackerClient/1.0 contact@example.com" }, match: "Quarterly|Advisory", exclude: "\\bRoutine\\b", dedup_by: "id" }] }));
+assert.ok(S.validate({ tracker: "x", pollers: [{ name: "notices2", kind: "feed", urls: ["https://notices.example.org/feed.atom"], dedup_by: "id_or_title" }] }));
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], dedup_by: "title" }] }), /dedup_by/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "u", kind: "url", url: "https://a.test/p", dedup_by: "id" }] }), /dedup_by/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "j", kind: "json", url: "https://a.test/j", dedup_by: "id" }] }), /dedup_by/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], urgent: "(" }] }), /Invalid regular expression|urgent/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "u", kind: "url", url: "https://a.test/p", urgent: "outage" }] }), /urgent/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "m", kind: "json", url: "https://a.test/m", value_path: "v", threshold_pct: 5, urgent: "spike" }] }), /urgent/);
+assert.ok(S.validate({ tracker: "x", pollers: [{ name: "jl", kind: "json", url: "https://a.test/list", items_path: "items", urgent: "critical" }] }));
 assert.throws(() => S.validate({ tracker: "x" }), /nothing to schedule/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["http://a.test/x"] }] }), /https/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "u", kind: "url", url: "http://a.test/page" }] }), /https/);
@@ -54,6 +62,15 @@ assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "j", kind: "jso
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "j", kind: "json", url: "https://a.test/api", threshold_pct: 5 }] }), /together/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "j", kind: "json", url: "https://a.test/api", headers: { Authorization: "Bearer secret" } }] }), /disallowed header/);
 assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "j", kind: "json", url: "https://a.test/api", headers: { "X-Api-Key": "secret" } }] }), /disallowed header/);
+for (const badHdr of ["X-Automation-Key", "Private-Token", "X-Token", "X-Secret", "X-Api-Token", "X-Bearer-Token"]) {
+  assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "j", kind: "json", url: "https://a.test/api", headers: { [badHdr]: "secret" } }] }), /disallowed header/);
+}
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], headers: { "X-Bad\r\nName": "v" } }] }), /invalid header name/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], headers: { "X-Good": "bad\nval" } }] }), /invalid header value/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], headers: { "": "v" } }] }), /invalid header name/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], headers: { "X-Empty": "   " } }] }), /invalid header value/);
+assert.throws(() => S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], headers: Object.fromEntries(Array.from({ length: 11 }, (_, i) => [`X-H-${i}`, "v"])) }] }), /at most 10 headers/);
+assert.ok(S.validate({ tracker: "x", pollers: [{ name: "f", kind: "feed", urls: ["https://a.test/x"], headers: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`X-H-${i}`, "v"])) }] }));
 assert.deepEqual([...S.parseHours("7,9,11-12")], [7, 9, 11, 12]); assert.deepEqual([...S.parseDays("mon-fri")], [1, 2, 3, 4, 5]); assert.deepEqual([...S.parseDays("fri-mon")].sort(), [0, 1, 5, 6]);
 assert.equal(S.local(Date.parse("2026-12-10T15:30:00Z")).hour, 15);
 assert.equal(S.local(Date.parse("2026-12-10T15:30:00Z"), "America/New_York").hour, 10);
@@ -65,12 +82,12 @@ const sched = { tracker: "story-s", trigger: { hours: "8,10", minute: 0, tz: "Am
   { name: "news", kind: "feed", urls: ["https://feeds.test/a", "https://feeds.test/b"], match: "\\brelease\\b", exclude: "\\?$", source_match: "blog|changelog", min_gap_min: 30, tz: "America/New_York" },
   { name: "page", kind: "url", url: "https://status.example.org/incidents", tz: "America/New_York" },
   { name: "page-rx", kind: "url", url: "https://status.example.org/notes", pattern: "INC-\\d+", tz: "America/New_York" },
-  { name: "releases", kind: "json", url: "https://api.example.org/releases", items_path: "data.items", id_field: "id", title_field: "name", match: "v\\d", exclude: "alpha", headers: { "X-Custom-Client": "glimcastor" }, tz: "America/New_York" },
+  { name: "releases", kind: "json", url: "https://api.example.org/releases", items_path: "data.items", id_field: "id", title_field: "name", match: "v\\d", exclude: "alpha", headers: { "X-Custom-Client": "tracker-client" }, tz: "America/New_York" },
   { name: "metric", kind: "json", url: "https://api.example.org/metric", value_path: "stats.current", ref_path: "stats.baseline", threshold_pct: 5, hours: "4-19", days: "weekdays", tz: "America/New_York" }] };
 let [s, b] = await A({ op: "sched_put", monitor_id: M, sched }, { ...env, PARALLEL_API_KEY: undefined }); assert.equal(s, 409); assert.match(b.error, /PARALLEL_API_KEY/); ok("trigger without the PARALLEL_API_KEY relay secret -> 409");
 [s, b] = await A({ op: "sched_put", monitor_id: M, sched: { ...sched, trigger: { hours: "nope" } } }); assert.equal(s, 400); ok("bad schedule -> 400 with the reason");
 [s, b] = await A({ op: "sched_put", monitor_id: M, sched }); assert.equal(s, 200); assert.deepEqual(b.pollers, ["news", "page", "page-rx", "releases", "metric"]); assert.equal(b.replaced, false); ok("sched_put stores trigger and feed/url/json pollers");
-[s, b] = await A({ op: "sched_get", monitor_id: M }); assert.equal(b.exists, true); assert.equal(b.sched.pollers[3].headers["X-Custom-Client"], "glimcastor"); ok("sched_get returns the schedule (owner-only endpoint)");
+[s, b] = await A({ op: "sched_get", monitor_id: M }); assert.equal(b.exists, true); assert.equal(b.sched.pollers[3].headers["X-Custom-Client"], "tracker-client"); ok("sched_get returns the schedule (owner-only endpoint)");
 
 // --- trigger (pollers are driven directly below)
 [s, b] = await A({ op: "sched_put", monitor_id: M, sched: { tracker: "story-s", trigger: sched.trigger } }); assert.equal(b.replaced, true);
@@ -161,7 +178,7 @@ ok("url poller (regex pattern): seeds silently and rings only for newly matched 
 calls.length = 0;
 web.json["https://api.example.org/releases"] = { data: { items: [{ id: 1, name: "v1.0.0" }] } };
 assert.equal(await S.runPoller(env, M, sched, P("releases"), t0), "none");
-assert.equal(calls[0].init.headers["X-Custom-Client"], "glimcastor");
+assert.equal(calls[0].init.headers["x-custom-client"], "tracker-client");
 assert.equal(calls[0].init.headers.accept, "application/json");
 web.json["https://api.example.org/releases"] = { data: { items: [{ id: 3, name: "v2.0.0-alpha" }, { id: 2, name: "v1.1.0" }, { id: 4, name: "docs-only" }, { id: 1, name: "v1.0.0" }] } };
 assert.equal(await S.runPoller(env, M, sched, P("releases"), t0 + 600_000), "rang releases");
@@ -283,103 +300,186 @@ assert.equal(aItems.length, 1);
 assert.equal(aItems[0].id, "https://atom.test/post-1");
 ok("feedItems(): Atom entry prefers rel='alternate' over earlier rel='self'/'replies' links");
 
-// --- v1.0.1: HTTP 403/429 rate-limit diagnostic hint (without false-labeling plain 403)
+// --- HTTP 403/429 generic rate-limit/block diagnostic hint + attempt counter (without false-labeling plain 403)
 web.rateLimited["https://api.github.com/repos/org/r/releases"] = {
   status: 403,
   headers: { "x-ratelimit-remaining": "0" },
   body: '{"message":"API rate limit exceeded for 1.2.3.4"}',
 };
 web.rateLimited["https://api.example.org/throttled"] = { status: 429, headers: { "retry-after": "60" }, body: "Too Many Requests" };
+web.rateLimited["https://notices.example.org/needs-ua"] = { status: 403, body: "Blocked: please declare a valid User-Agent for automated requests" };
 web.rateLimited["https://api.example.org/private"] = { status: 403, body: "Forbidden" };
 calls.length = 0;
 await assert.rejects(
   S.runPoller(env, M, { tracker: "x" }, { name: "gh", kind: "json", url: "https://api.github.com/repos/org/r/releases" }, ET("2026-12-10T14:10:00")),
-  /api\.github\.com HTTP 403 \(rate-limited; shared Worker IP or auth required\)/
+  /api\.github\.com HTTP 403 \(rate-limited or blocked; shared Worker IP, auth, or declared headers\.User-Agent may be required\) \(attempt 1\/2\)/
 );
 assert.equal(calls.filter((c) => c.url.includes("api.github.com")).length, 1);
 await assert.rejects(
   S.runPoller(env, M, { tracker: "x" }, { name: "rl429", kind: "json", url: "https://api.example.org/throttled" }, ET("2026-12-10T14:10:00")),
-  /api\.example\.org HTTP 429 \(rate-limited; shared Worker IP or auth required\)/
+  /api\.example\.org HTTP 429 \(rate-limited or blocked; shared Worker IP, auth, or declared headers\.User-Agent may be required\) \(attempt 1\/2\)/
+);
+await assert.rejects(
+  S.runPoller(env, M, { tracker: "x" }, { name: "ua403", kind: "feed", urls: ["https://notices.example.org/needs-ua"] }, ET("2026-12-10T14:10:00")),
+  /notices\.example\.org HTTP 403 \(rate-limited or blocked; shared Worker IP, auth, or declared headers\.User-Agent may be required\) \(attempt 1\/2\)/
 );
 await assert.rejects(
   S.runPoller(env, M, { tracker: "x" }, { name: "priv", kind: "json", url: "https://api.example.org/private" }, ET("2026-12-10T14:10:00")),
-  (err) => /api\.example\.org HTTP 403$/.test(err.message)
+  (err) => /api\.example\.org HTTP 403 \(attempt 1\/2\)$/.test(err.message)
 );
-ok("getText(): HTTP 403 x-ratelimit-remaining=0 and HTTP 429 surface rate-limit hint (no 4xx retry); plain 403 stays plain");
+web.down.add("err503.example.org");
+await assert.rejects(
+  S.runPoller(env, M, { tracker: "x" }, { name: "e503", kind: "json", url: "https://err503.example.org/s" }, ET("2026-12-10T14:10:00")),
+  /err503\.example\.org HTTP 503 \(attempt 2\/2\)/
+);
+web.down.delete("err503.example.org");
+ok("getText(): HTTP 403/429 rate-limit/automated hints + attempt numbers (1/2 on 4xx, 2/2 on 5xx); plain 403 stays plain");
 
-// --- v1.0.2: feed custom User-Agent (SEC EDGAR atom), urgent bypass, coalesce, threshold 2-strike, error ring
+// --- feed custom headers (case-insensitive Accept/User-Agent overwrite), dedup_by, urgent bypass, same-tick coalesce, threshold 2-strike, cron isolation
+const atom = (items) => `<feed xmlns="http://www.w3.org/2005/Atom">${items.map(([id, t]) =>
+  `<entry><title>${t}</title><id>${id}</id><link rel="alternate" href="https://notices.example.org/${id}"/></entry>`).join("")}</feed>`;
+
 {
-  const M_ED = "monitor_edgar";
-  await A({ op: "put", monitor_id: M_ED, url: "https://bot.test/edgar", key: "sk_ed_xx", tracker: "edgar" });
-  const edP = { name: "sec-edgar", kind: "feed", urls: ["https://www.sec.gov/cgi-bin/browse-edgar?CIK=0001045810&output=atom"],
-    headers: { "User-Agent": "NVDA Watch contact@example.com" }, match: "10-Q|8-K|10-K", exclude: "\\bForm 4\\b", every_min: 10 };
-  const edSch = { tracker: "edgar", pollers: [edP] };
-  const atom = (items) => `<feed xmlns="http://www.w3.org/2005/Atom">${items.map(([id, t]) =>
-    `<entry><title>${t}</title><id>${id}</id><link rel="alternate" href="https://www.sec.gov/${id}"/></entry>`).join("")}</feed>`;
-  web.feed[edP.urls[0]] = atom([["a1", "10-Q NVIDIA CORP"]]);
-  const tEd = ET("2026-12-10T16:00:30");
+  const M_N = "monitor_notices";
+  await A({ op: "put", monitor_id: M_N, url: "https://bot.test/notices", key: "sk_nt_xx", tracker: "notices" });
+  const nP = { name: "notices", kind: "feed", urls: ["https://notices.example.org/feed.atom"],
+    headers: { "User-Agent": "TrackerClient/1.0 contact@example.com", Accept: "application/atom+xml" },
+    match: "Quarterly|Advisory", exclude: "\\bRoutine\\b", every_min: 10 };
+  const nSch = { tracker: "notices", pollers: [nP] };
+  web.feed[nP.urls[0]] = atom([["n1", "Quarterly Notice Q1"]]);
+  const tN = ET("2026-12-10T16:00:30");
   calls.length = 0;
-  assert.equal(await S.runPoller(env, M_ED, edSch, edP, tEd), "none");
-  assert.equal(calls[0].init.headers["user-agent"], "NVDA Watch contact@example.com");
-  web.feed[edP.urls[0]] = atom([["a1", "10-Q NVIDIA CORP"], ["a2", "8-K NVIDIA CORP"], ["a3", "Form 4 NVIDIA CORP"]]);
-  assert.equal(await S.runPoller(env, M_ED, edSch, edP, tEd + 600_000), "rang sec-edgar");
+  assert.equal(await S.runPoller(env, M_N, nSch, nP, tN), "none");
+  assert.equal(calls[0].init.headers["user-agent"], "TrackerClient/1.0 contact@example.com");
+  assert.equal(calls[0].init.headers.accept, "application/atom+xml");
+  assert.equal(calls[0].init.headers.Accept, undefined);
+  web.feed[nP.urls[0]] = atom([["n1", "Quarterly Notice Q1"], ["n2", "Advisory Notice 2"], ["n3", "Routine Advisory"]]);
+  assert.equal(await S.runPoller(env, M_N, nSch, nP, tN + 600_000), "rang notices");
   assert.equal(rings().at(-1).count, 1);
-  ok("v1.0.2 feed headers: SEC atom User-Agent sent; match/exclude keep 8-K and drop Form 4");
+
+  // Also verify case-insensitive Accept overwrite on json poller
+  const M_JA = "monitor_jaccept";
+  const jaP = { name: "jacc", kind: "json", url: "https://api.example.org/custom-accept", headers: { Accept: "application/vnd.example+json" } };
+  web.json[jaP.url] = [{ id: "1", title: "Alpha" }];
+  calls.length = 0;
+  assert.equal(await S.runPoller(env, M_JA, { tracker: "jacc", pollers: [jaP] }, jaP, tN), "none");
+  assert.equal(calls[0].init.headers.accept, "application/vnd.example+json");
+  assert.equal(calls[0].init.headers.Accept, undefined);
+  ok("feed & json headers: custom User-Agent sent and Accept overwrites case-insensitively without duplication");
+}
+
+{
+  // dedup_by: "id" keeps distinct IDs sharing the exact same title; default "id_or_title" suppresses the second
+  const M_DI = "monitor_dedup_id";
+  const M_DT = "monitor_dedup_title";
+  await A({ op: "put", monitor_id: M_DI, url: "https://bot.test/dedup-id", key: "sk_di_xx", tracker: "dedup-id" });
+  await A({ op: "put", monitor_id: M_DT, url: "https://bot.test/dedup-title", key: "sk_dt_xx", tracker: "dedup-title" });
+  const uFeed = "https://notices.example.org/repeating-titles.atom";
+  const pById = { name: "by-id", kind: "feed", urls: [uFeed], dedup_by: "id", every_min: 10, min_gap_min: 0 };
+  const pDefault = { name: "by-title", kind: "feed", urls: [uFeed], every_min: 10, min_gap_min: 0 };
+  const tD = ET("2026-12-10T16:00:30");
+
+  web.feed[uFeed] = atom([["urn:notice:1", "Quarterly Notice"]]);
+  assert.equal(await S.runPoller(env, M_DI, { tracker: "dedup-id", pollers: [pById] }, pById, tD), "none");
+  assert.equal(await S.runPoller(env, M_DT, { tracker: "dedup-title", pollers: [pDefault] }, pDefault, tD), "none");
+
+  // Two more distinct IDs with the exact same title "Quarterly Notice"
+  web.feed[uFeed] = atom([["urn:notice:1", "Quarterly Notice"], ["urn:notice:2", "Quarterly Notice"], ["urn:notice:3", "Quarterly Notice"]]);
+  assert.equal(await S.runPoller(env, M_DI, { tracker: "dedup-id", pollers: [pById] }, pById, tD + 600_000), "rang by-id");
+  assert.equal(rings().at(-1).count, 2);
+  const stDi = JSON.parse(kv.get(`poll:${M_DI}:by-id`));
+  assert.ok(!stDi.fseen.some((k) => k.startsWith("t:")));
+
+  assert.equal(await S.runPoller(env, M_DT, { tracker: "dedup-title", pollers: [pDefault] }, pDefault, tD + 600_000), "none");
+  ok("dedup_by: 'id' keeps distinct entries sharing the same title (no t: keys); default 'id_or_title' suppresses them");
 }
 
 {
   const M_U = "monitor_urgent";
   await A({ op: "put", monitor_id: M_U, url: "https://bot.test/urg", key: "sk_ug_xx", tracker: "urg" });
-  const uP = { name: "news", kind: "feed", urls: ["https://feeds.test/urg"], match: "nvidia|nvda",
-    urgent: "10-Q|8-K|guidance|resign|CEO", every_min: 10, min_gap_min: 120, hours: "8-18", tz: "America/New_York" };
+  const uP = { name: "news", kind: "feed", urls: ["https://feeds.test/urg"], match: "platform|runtime",
+    urgent: "critical|outage|security|deprecation", every_min: 10, min_gap_min: 120, hours: "8-18", tz: "America/New_York" };
   const uSch = { tracker: "urg", pollers: [uP] };
-  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"]]);
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Platform weekly digest", "Blog"]]);
   const tU = ET("2026-12-10T10:00:30"); // inside hours
   assert.equal(await S.runPoller(env, M_U, uSch, uP, tU), "none");
-  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"]]);
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Platform weekly digest", "Blog"], ["u1", "Runtime minor update", "Blog"]]);
   assert.equal(await S.runPoller(env, M_U, uSch, uP, tU + 600_000), "rang news");
   const beforeU = rings().length;
-  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"]]);
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Platform weekly digest", "Blog"], ["u1", "Runtime minor update", "Blog"], ["u2", "Platform docs tweak", "Blog"]]);
   assert.equal(await S.runPoller(env, M_U, uSch, uP, tU + 1_200_000), "held 1"); // inside min_gap, non-urgent
   assert.equal(rings().length, beforeU);
-  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"], ["u3", "NVIDIA files 10-Q", "Blog"]]);
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Platform weekly digest", "Blog"], ["u1", "Runtime minor update", "Blog"], ["u2", "Platform docs tweak", "Blog"], ["u3", "Platform critical security advisory", "Blog"]]);
   assert.equal(await S.runPoller(env, M_U, uSch, uP, tU + 1_800_000), "rang news"); // urgent bypasses gap
   assert.equal(rings().at(-1).count, 2); // held non-urgent + urgent
   // Outside hours: idle even for urgent titles (hours win; morning in-window poll picks them up)
   const night = ET("2026-12-10T23:00:30");
   const ringsBeforeNight = rings().length;
-  web.feed["https://feeds.test/urg"] = rss([["u0", "Nvidia chip rumor", "Blog"], ["u1", "Nvidia analyst upgrade", "Blog"], ["u2", "Nvidia price target raised", "Blog"], ["u3", "NVIDIA files 10-Q", "Blog"], ["u4", "Nvidia night rumor", "Blog"], ["u5", "NVIDIA 8-K accepted", "Blog"]]);
+  web.feed["https://feeds.test/urg"] = rss([["u0", "Platform weekly digest", "Blog"], ["u1", "Runtime minor update", "Blog"], ["u2", "Platform docs tweak", "Blog"], ["u3", "Platform critical security advisory", "Blog"], ["u4", "Runtime night note", "Blog"], ["u5", "Platform outage notice", "Blog"]]);
   assert.equal(await S.runPoller(env, M_U, uSch, uP, night), "idle");
   assert.equal(await S.runPoller(env, M_U, uSch, uP, night + 600_000), "idle");
   assert.equal(rings().length, ringsBeforeNight);
   // Next in-window tick: overnight items are new; urgent among them bypasses min_gap so the batch rings
   const morning = ET("2026-12-11T08:00:30");
   assert.equal(await S.runPoller(env, M_U, uSch, uP, morning), "rang news");
-  assert.equal(rings().at(-1).count, 2); // night rumor + urgent 8-K (seen keys not advanced overnight)
-  ok("v1.0.2 urgent: bypasses min_gap_min only; respects hours (overnight idle, morning ring)");
+  assert.equal(rings().at(-1).count, 2); // night note + urgent outage (seen keys not advanced overnight)
+  ok("urgent: bypasses min_gap_min only; respects hours (overnight idle, morning ring)");
 }
 
 {
+  // Singleton omits sources; multi-poller emits deterministic sources[] ordered by s.pollers even when HTTP resolves out of order, and preserves threshold extra
   const M_C = "monitor_coal";
   await A({ op: "put", monitor_id: M_C, url: "https://bot.test/coal", key: "sk_co_xx", tracker: "coal" });
   const newsP = { name: "news", kind: "feed", urls: ["https://feeds.test/c1"], match: "release", every_min: 10, min_gap_min: 0 };
   const pageP = { name: "page", kind: "url", url: "https://status.example.org/coal", every_min: 10 };
-  const cSch = { tracker: "coal", pollers: [newsP, pageP] };
+  const metP = { name: "metric", kind: "json", url: "https://api.example.org/coal-metric", value_path: "v", ref_path: "base", threshold_pct: 5, every_min: 10 };
+  const cSch = { tracker: "coal", pollers: [newsP, pageP, metP] };
   await A({ op: "sched_put", monitor_id: M_C, sched: cSch });
   web.feed["https://feeds.test/c1"] = rss([["c0", "Release zero", "Blog"]]);
   web.pages["https://status.example.org/coal"] = "<html><body>ok</body></html>";
+  web.json["https://api.example.org/coal-metric"] = { base: 100, v: 100 };
   const tC = ET("2026-12-10T12:00:30");
   await S.runSchedules(env, tC); // seed
+
+  // Singleton firing: only news changes -> doorbell omits sources and writes no coalesce:* key
   web.feed["https://feeds.test/c1"] = rss([["c0", "Release zero", "Blog"], ["c1", "Release one", "Blog"]]);
-  web.pages["https://status.example.org/coal"] = "<html><body>outage</body></html>";
   calls.length = 0;
   await S.runSchedules(env, tC + 600_000);
-  const botRings = rings().filter((x) => x.type === "source.new" && x.tracker === "coal");
+  let botRings = rings().filter((x) => x.type === "source.new" && x.tracker === "coal");
   assert.equal(botRings.length, 1);
-  assert.ok(Array.isArray(botRings[0].sources) && botRings[0].sources.length === 2);
   assert.equal(botRings[0].source, "news");
-  assert.deepEqual(botRings[0].sources.map((x) => x.name).sort(), ["news", "page"]);
-  ok("v1.0.2 coalesce: two pollers in one tick produce one source.new with sources[]");
+  assert.equal(botRings[0].count, 1);
+  assert.equal(botRings[0].sources, undefined);
+  assert.equal(botRings[0].coalesced_with_prior, undefined);
+  assert.equal(kv.has(`coalesce:${M_C}`), false);
+
+  // Multi-poller same-tick coalesce: news resolves SLOWEST (30ms), metric resolves FASTEST (0ms), page middle (10ms)
+  web.feed["https://feeds.test/c1"] = rss([["c0", "Release zero", "Blog"], ["c1", "Release one", "Blog"], ["c2", "Release two", "Blog"]]);
+  web.pages["https://status.example.org/coal"] = "<html><body>degraded</body></html>";
+  web.json["https://api.example.org/coal-metric"] = { base: 100, v: 92 }; // -8%
+  web.delayMs["https://feeds.test/c1"] = 30;
+  web.delayMs["https://status.example.org/coal"] = 10;
+  calls.length = 0;
+  try {
+    await S.runSchedules(env, tC + 1_200_000);
+  } finally {
+    delete web.delayMs["https://feeds.test/c1"];
+    delete web.delayMs["https://status.example.org/coal"];
+  }
+  botRings = rings().filter((x) => x.type === "source.new" && x.tracker === "coal");
+  assert.equal(botRings.length, 1);
+  assert.equal(botRings[0].source, "news");
+  assert.deepEqual(botRings[0].sources.map((x) => x.name), ["news", "page", "metric"]); // exact s.pollers order, NOT completion order
+  assert.equal(botRings[0].sources[2].value, 92);
+  assert.equal(botRings[0].sources[2].ref, 100);
+  assert.equal(botRings[0].sources[2].move_pct, -8);
+  // Single non-empty extra also preserved at top-level for legacy parsers
+  assert.equal(botRings[0].value, 92);
+  assert.equal(botRings[0].ref, 100);
+  assert.equal(botRings[0].move_pct, -8);
+  assert.equal(kv.has(`coalesce:${M_C}`), false);
+  await A({ op: "sched_del", monitor_id: M_C });
+  ok("same-tick coalesce: singleton omits sources; multi-poller orders deterministically by s.pollers, preserves threshold extra, writes no coalesce:* KV key");
 }
 
 {
@@ -395,12 +495,91 @@ ok("getText(): HTTP 403 x-ratelimit-remaining=0 and HTTP 429 surface rate-limit 
   let stTh = JSON.parse(kv.get(`poll:${M_TH}:metric`));
   assert.equal(stTh.err, null); // first failure: err_n=1, no err flag
   assert.equal(stTh.err_n, 1);
+  assert.equal(S.liveness(stTh).err_n, 1);
   await assert.rejects(S.runPoller(env, M_TH, thSch, thP, tTh + 1_200_000), /metric:/);
   stTh = JSON.parse(kv.get(`poll:${M_TH}:metric`));
   assert.match(stTh.err, /503|HTTP/);
   assert.equal(stTh.err_n, 2);
+  assert.equal(S.liveness(stTh).err_n, undefined); // once err is set, liveness omits err_n
   web.down.delete("flaky-metric.example.org");
-  ok("v1.0.2 threshold 2-strike: first failure keeps err null; second sets err");
+  // Recovery poll clears err and resets err_n to 0
+  assert.equal(await S.runPoller(env, M_TH, thSch, thP, tTh + 1_800_000), "none");
+  stTh = JSON.parse(kv.get(`poll:${M_TH}:metric`));
+  assert.equal(stTh.err, null);
+  assert.equal(stTh.err_n, 0);
+  assert.equal(S.liveness(stTh).err_n, undefined);
+  ok("threshold 2-strike: 1st strike sets err_n=1 (visible in liveness); 2nd sets err (omits err_n); success resets err_n=0");
+}
+
+{
+  // Cron & error-ring isolation:
+  // 1) KV 429 on last-errors / last-error NEVER prevents healthy doorbells or later monitors in runSchedules
+  // 2) Corrupt route/schedule on one monitor NEVER aborts remaining monitors
+  // 3) Per-poller putJ failure in coalesceFlush does NOT abort sibling poller ack
+  const ikv = new Map();
+  let failPutKeys = new Set();
+  const IDEDUP = {
+    get: async (k) => ikv.get(k) ?? null,
+    put: async (k, v) => { if (failPutKeys.has(k)) throw new Error("KV 429 rate limit"); ikv.set(k, v); },
+    delete: async (k) => { ikv.delete(k); },
+    list: async ({ prefix = "" } = {}) => ({ keys: [...ikv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
+  };
+  const ienv = { RELAY_MODE: "poller-only", RELAY_ADMIN_KEY: ADMIN, DEDUP: IDEDUP };
+  const putRoute = (mid, tracker) => ikv.set(`route:${mid}`, JSON.stringify({ url: `https://bot.test/${mid}`, key: "sk_iso_xxxx", tracker, agent: "Iso", at: new Date().toISOString() }));
+  putRoute("story_iso1", "iso1");
+  putRoute("story_iso2", "iso2");
+  putRoute("story_iso3", "iso3");
+  ikv.set("sched:story_iso1", JSON.stringify({
+    tracker: "iso1",
+    pollers: [
+      { name: "bad", kind: "feed", urls: ["https://iso-down.test/rss"], every_min: 10 },
+      { name: "good1", kind: "feed", urls: ["https://feeds.test/iso1"], every_min: 10, min_gap_min: 0 },
+    ],
+  }));
+  ikv.set("sched:story_iso2", "{corrupt-sched-json");
+  ikv.set("sched:story_iso3", JSON.stringify({
+    tracker: "iso3",
+    pollers: [
+      { name: "p1", kind: "feed", urls: ["https://feeds.test/iso3a"], every_min: 10, min_gap_min: 0 },
+      { name: "p2", kind: "feed", urls: ["https://feeds.test/iso3b"], every_min: 10, min_gap_min: 0 },
+    ],
+  }));
+  ikv.set("idx:sched", JSON.stringify(["story_iso1", "story_iso2", "story_iso3"]));
+
+  const tI = ET("2026-12-10T15:00:30");
+  web.down.add("iso-down.test");
+  web.feed["https://feeds.test/iso1"] = rss([["i1", "Seed 1", "Blog"]]);
+  web.feed["https://feeds.test/iso3a"] = rss([["a1", "Seed 3a", "Blog"]]);
+  web.feed["https://feeds.test/iso3b"] = rss([["b1", "Seed 3b", "Blog"]]);
+  await S.runSchedules(ienv, tI); // seed
+
+  // Trigger changes on story_iso1 (good1 + failing bad), corrupt story_iso2, and story_iso3 (p1 + p2 where p1 ack put throws!)
+  // Also fail KV writes to last-error and last-errors (simulated 429)
+  web.feed["https://feeds.test/iso1"] = rss([["i1", "Seed 1", "Blog"], ["i2", "New 1", "Blog"]]);
+  web.feed["https://feeds.test/iso3a"] = rss([["a1", "Seed 3a", "Blog"], ["a2", "New 3a", "Blog"]]);
+  web.feed["https://feeds.test/iso3b"] = rss([["b1", "Seed 3b", "Blog"], ["b2", "New 3b", "Blog"]]);
+  failPutKeys = new Set(["last-error", "last-errors", "poll:story_iso3:p1"]);
+  calls.length = 0;
+  const res = await S.runSchedules(ienv, tI + 600_000);
+  web.down.delete("iso-down.test");
+
+  // Both healthy monitors delivered their doorbells despite bad poller, corrupt sibling monitor, and KV 429 on last-errors
+  const iso1Rings = rings().filter((x) => x.tracker === "iso1");
+  const iso3Rings = rings().filter((x) => x.tracker === "iso3");
+  assert.equal(iso1Rings.length, 1);
+  assert.equal(iso1Rings[0].source, "good1");
+  assert.equal(iso1Rings[0].sources, undefined);
+  assert.equal(iso3Rings.length, 1);
+  assert.deepEqual(iso3Rings[0].sources.map((x) => x.name), ["p1", "p2"]);
+  // Sibling poller p2 WAS acknowledged in KV even though p1's KV put threw!
+  const stP2 = JSON.parse(ikv.get("poll:story_iso3:p2"));
+  assert.equal(stP2.pending, 0);
+  assert.equal(stP2.last_ring, tI + 600_000);
+  // Errors from bad poller, corrupt story_iso2, and p1 ack failure were all recorded without throwing out of runSchedules
+  assert.ok(res.errors.some((e) => e.includes("story_iso1: bad:")));
+  assert.ok(res.errors.some((e) => e.includes("story_iso2:")));
+  assert.ok(res.errors.some((e) => e.includes("story_iso3: p1: ack KV put failed")));
+  ok("cron & error-ring isolation: KV 429 on last-errors, corrupt monitor, and per-poller KV ack error never block healthy doorbells or sibling acks");
 }
 
 {
@@ -411,7 +590,7 @@ ok("getText(): HTTP 403 x-ratelimit-remaining=0 and HTTP 429 surface rate-limit 
   assert.equal(hh.last_error.what, "second boom");
   assert.ok(Array.isArray(hh.last_errors) && hh.last_errors.length >= 2);
   assert.equal(hh.last_errors_count >= 2, true);
-  ok("v1.0.2 error ring: last-errors buffer surfaced in admin health (keeps last_error for BC)");
+  ok("error ring: last-errors buffer surfaced in admin health (keeps last_error for BC)");
 }
 
 console.log(`all ${n} schedule tests passed`);

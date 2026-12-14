@@ -20,7 +20,7 @@ Glimcastor is the sole operator of Tail Slap. `K=/workspace/trackers/kit/tracker
 - **Minimal public `/health`:** `GET /health` returns only `{ok, version, missing, modes, kv}` with 0 KV `list()` ops and exposes zero monitor IDs, poller names, or schedules.
 - **Authenticated admin diagnostics:** `python3 $RL health` uses `_relay/admin.key` to call `POST /admin/routes {"op": "health"}` against the configured `push.relay_url` origin for full status (`monitors`, `routes`, `stale`, `heartbeats`, `schedules`, `triggers_ready`, `tolerance_s`, `last_forward`, `last_error`, plus `last_errors` / `last_errors_count` ring of recent failures). Pass `--rescan` to rebuild KV index keys via prefix scan, or `--public` to probe public `/health`.
 - **Zero cron `list()` ops:** KV index keys (`idx:seen`, `idx:routes`, `idx:sched`) keep `*/10` cron ticks at 0 `list()` ops/day.
-- **v1.0.2 poller extras:** feed pollers accept non-secret `headers` (SEC-compliant `User-Agent`); optional `urgent` regex bypasses `min_gap_min` only (hours still apply; overnight matches wait for the next in-window wake); same-tick / ~60s doorbells for one story coalesce into one `source.new` with `sources: [{name, kind, count}]`; json threshold pollers set `err` only after 2 consecutive failures.
+- **v1.0.2 poller extras:** feed pollers accept non-secret `headers` (e.g. declared `User-Agent`) and `dedup_by: "id"`; optional `urgent` regex (`feed` and `json` list pollers) bypasses `min_gap_min` only (hours still apply; overnight matches wait for the next in-window wake, and held non-urgent items from that poller release in the same wake); same-tick doorbells for one story coalesce into one `source.new` with `sources: [{name, kind, count}]`; json threshold pollers set `err` only after 2 consecutive failures.
 - **Audit trail:** `deploy`, `teardown`, `admin-key`, and `old-worker pause|resume` append scrubbed JSONL entries to `/workspace/trackers/_relay/audit.jsonl`.
 
 ## Deploy (Glimcastor only)
@@ -35,7 +35,7 @@ Glimcastor is the sole operator of Tail Slap. `K=/workspace/trackers/kit/tracker
 
 ## Routes (one per story)
 Child bots register and verify their own push route using `_relay/admin.key` (see `tracker-child`):
-- Let `<route id>` be `monitor_*` (Parallel monitor) or `story_<slug>` (monitor-free pushed sources). Run `python3 $RL route add <route id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<name>"` (derives the matching `ROUTINE_WEBHOOK_SECRET_*` from `--routine-url`), then `$K hook <slug>` (monitor only), `$K relay <slug> apply` (pushed `rss`/`json`/`url` sources; `url`/`json` require Worker `1.0.0+`; feed `headers` / `push.urgent` require `1.0.2+`), and `python3 $RL route ping <route id>`.
+- Let `<route id>` be `monitor_*` (Parallel monitor) or `story_<slug>` (monitor-free pushed sources). Run `python3 $RL route add <route id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<name>"` (derives the matching `ROUTINE_WEBHOOK_SECRET_*` from `--routine-url`), then `$K hook <slug>` (monitor only), `$K relay <slug> apply` (pushed `rss`/`json`/`url` sources; `url`/`json` require Worker `1.0.0+`; feed `headers` / `dedup_by` / `push.urgent` require `1.0.2+`), and `python3 $RL route ping <route id>`.
 - Inspect or remove routes with `python3 $RL route ls` / `route get <id>` / `route rm <id>` (`winddown` removes routes automatically).
 
 ## Check, repair, and teardown
