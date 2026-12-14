@@ -17,11 +17,11 @@ The owl picks up faint signals; the beaver shapes the flow: the dam is catch-up,
 ## Install
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.2/install.sh -o /tmp/tracker-kit-install.sh \
-  && bash /tmp/tracker-kit-install.sh v1.0.2 /workspace/trackers/kit
+curl -fsSL https://raw.githubusercontent.com/kalepail/tracker-kit/v1.0.3/install.sh -o /tmp/tracker-kit-install.sh \
+  && bash /tmp/tracker-kit-install.sh v1.0.3 /workspace/trackers/kit
 ```
 
-This installs the pinned release `v1.0.2` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
+This installs the pinned release `v1.0.3` into `/workspace/trackers/kit/`. It refuses mutable branch fallbacks by
 default (`TRACKER_KIT_ALLOW_BRANCH=1` is dev-only), supports optional `TRACKER_KIT_SHA256=<sha256>` tarball pinning,
 checks every file (including `CHARTER.md` and `skills/tracker-*.md`) against `SHA256SUMS`, keeps any previous copy as
 `kit.prev-<timestamp>`, and runs the offline self-check on the new copy before swapping it in (a failed check leaves
@@ -33,10 +33,19 @@ interest profiles, and bot-owned scripts live outside it (`_setup.json`, `_relay
 `<slug>/scripts/` under `/workspace/trackers/`), so an upgrade never touches them. Every bot on the box shares one kit,
 so upgrade once.
 
-Relay version: `RELAY_VERSION` is `1.0.1` (`feed`, `json`, and `url` push pollers in `--poller-only` or `--full` mode,
-zero domain-specific code, plus `403`/`429` rate-limit diagnostics). Existing `0.6.1+` Workers stay compatible for `feed` pollers and Parallel monitor webhooks;
-redeploy (`python3 relay/relay.py deploy`, or `--poller-only`) when enabling `url` or `json` push pollers or running
-without Parallel. Routes, secrets, mode, and heartbeats carry over automatically.
+Relay version: `RELAY_VERSION` is `1.0.2` (`feed`/`json`/`url` push; feed `headers` & `dedup_by`; `push.urgent`;
+same-tick doorbell coalesce; error ring + 2-strike threshold failures). Redeploy (`python3 relay/relay.py deploy`) to
+pick up Worker `1.0.2`. Older `1.0.0+` Workers keep working for plain `url`/`json` push; `0.6.1+` for plain `feed` +
+monitor routes. Routes, secrets, mode, and heartbeats carry over automatically.
+
+## v1.0.3: Feed headers & ID dedup, urgent bypass, coalesce, duplicate guard & error ring
+
+- **Feed `headers` & `dedup_by: "id"`:** `rss` sources (and Tail Slap `feed` pollers) accept optional non-secret `headers` (e.g. a declared `User-Agent` for publishers, registries, or government feeds that require bot contact headers) and optional `dedup_by: "id"` (for structured feeds whose entries share repeated generic titles).
+- **`push.urgent`:** optional regex on `feed` and `json` list pollers; matching titles bypass `min_gap_min` only (hours still apply — overnight matches wait for the next in-window wake; when an urgent match rings, held non-urgent items from that poller release in the same wake).
+- **Same-tick doorbell coalesce:** pollers for one story ringing in the same cron tick merge into one `source.new` with `sources: [{name, kind, count}]` (keeping top-level `source`/`count` for BC; singleton doorbells stay unchanged).
+- **Duplicate guard & pending claims:** `report --kind alert` hard-blocks links already alerted by the same story within the last 60 minutes (exit 3; configurable via `dedup.alert_guard_min`; `--allow-repeat` overrides; recurring URLs configured in `dedup.allow` and `json` numeric-threshold `link_url`s are exempt; advisory `lint repeats` keeps the 3-day `dedup.own_days` window). `source run` / `source record` lease pending items for ~10 minutes so concurrent wakes do not double-alert.
+- **Error ring + 2-strike thresholds:** admin health exposes `last_errors` (last 5 of a 20-deep ring); `json` `value_path` pollers set `err` only after 2 consecutive failures.
+- **Tail Slap Worker `1.0.2`** (redeploy required for feed `headers`, `dedup_by`, `push.urgent`, same-tick coalesce, and error ring).
 
 ## v1.0.2: Source-error pruning, log-line hardening & cross-bot digest dedup
 
@@ -60,7 +69,7 @@ source primitives and three trigger mechanisms:
 1. **Six generic source primitives (zero vertical hardcoding):**
    - Kit-fetched: `rss` (RSS/Atom), `json` (JSON list or numeric threshold endpoint with `items_path`/`value_path`/`ref_path`/`threshold_pct` and safe non-secret `headers`), `url` (page text diff or regex `pattern`), and `command` (upgrade-safe `<slug>/scripts/`).
    - Bot-fetched: `x_search` (read-only X connector, `$0`) and `bot_fetch` (plugins, local tools, built-in web, or optional Parallel Search/Extract).
-   - Removed vertical-specific types (`sec_edgar`, Yahoo `price`, `x_profiles`/`relay/src/xpoll.ts`, `sources/farside_btc.py`) — domain endpoints now plug into generic `json` or `<slug>/scripts/` without bloating the core kit.
+   - Removed legacy single-vertical source types and per-story scrapers — domain endpoints now plug into generic `rss`, `json`, `url`, or `<slug>/scripts/` without bloating the core kit.
 2. **Three clear trigger mechanisms:**
    - **Bot routines** (daily or set intervals via cron — `$0`, default).
    - **Tail Slap** (optional `$0` Cloudflare Worker cron ticking every 10 minutes for `rss`, `json`, and `url` push pollers, plus optional Parallel webhooks/triggers).
@@ -112,7 +121,7 @@ python3 tracker.py ext <slug> schema                     # the JSON schema
 ### Source types
 
 Kit-fetched sources (`tracker.py source run <slug>`) queue new items as events with ids `src:<name>:...`:
-- `rss`: RSS 2.0, RSS 1.0/RDF, or Atom (`url` or up to 20 `urls`; `match`, `exclude`, `source_match`, `max_bytes`). Supports Tail Slap `push`.
+- `rss`: RSS 2.0, RSS 1.0/RDF, or Atom (`url` or up to 20 `urls`; `match`, `exclude`, `source_match`, optional non-secret `headers`, optional `dedup_by: "id"`, `max_bytes`). Supports Tail Slap `push`.
 - `json`: any HTTPS JSON endpoint in **list mode** (`items_path`, `id_field`, `title_field`, `url_field`, `date_field`, `content_field`, `match`, `exclude`, optional non-secret `headers`) OR **numeric threshold mode** (`value_path`, optional `ref_path`, `threshold_pct`, `label`, `link_url`). Marking a threshold event `alert` updates the stored reference value. Supports Tail Slap `push` (Worker `1.0.0+`).
 - `url`: fetch a web page and detect new sentences (or regex `pattern` matches). Supports Tail Slap `push` (Worker `1.0.0+`).
 - `command`: run a local script (typically `{scripts}/...` in `<slug>/scripts/`) in a scrubbed allow-listed environment whose stdout is JSON items `[{id, title, url, date, content}]`.

@@ -1,6 +1,6 @@
 ---
 name: tracker-child
-kit_version: v1.0.2
+kit_version: v1.0.3
 description: >-
   Run a child bot managed by Glimcastor (Watcher, monitor-free Reading List, or
   custom/ejected bot): first-wake verification, self-gating routines, optional
@@ -8,7 +8,7 @@ description: >-
 ---
 # Child bot
 
-You run one story under `/workspace/trackers/<slug>/`. Kit `v1.0.2`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
+You run one story under `/workspace/trackers/<slug>/`. Kit `v1.0.3`. `K=/workspace/trackers/kit/tracker.py`, `RL=/workspace/trackers/kit/relay/relay.py`. Your upgrade-safe scripts folder is `/workspace/trackers/<slug>/scripts/` (kit upgrades replace only `kit/`).
 
 ## Core obligations (why every child bot keeps these 5)
 Keeping these five steps lets Glimcastor check health, spot orphans, and wind down cleanly across all bot shapes without forcing a single template:
@@ -32,7 +32,7 @@ Send a brief hello only if you are a newly created bot (skip when enrolling an e
    - **Reading Lists & Custom bots:** create the scheduled routine (`tracker-digest`, or keep an enrolled bot's existing routine name) at `schedule.digest_cron`, prepending the `gate` command and ending with `runlog` (use the same routine kind, e.g. `digest`, in `gate`, `routine`, and `runlog`, while letting `lint`/`report` auto-detect the configured `report.kind`), and record it via `$K routine <slug> <kind> --id <id>`.
 3. **Tail Slap route (only when this story has a Parallel monitor or pushed `rss`/`json`/`url` sources, and `push.relay_url` and `_relay/admin.key` exist):**
    - Create webhook routine `tracker-push` with the gate line + `tracker-run` push mode, noting its routine ID and webhook URL.
-   - Let `<route id>` be your monitor ID or `story_<slug>` without a monitor (`$K relay <slug> show` prints it). Run `python3 $RL route add <route id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<your name>"` (passing `--routine-url` lets `relay.py` pick the right `ROUTINE_WEBHOOK_SECRET_*` automatically on a shared box) -> `$K hook <slug>` (monitor only) -> ask Glimcastor for `$K relay <slug> apply` (pushed sources; requires Worker `1.0.0+` for `url`/`json`) -> `python3 $RL route ping <route id>` -> `$K routine <slug> push --id <id>`.
+   - Let `<route id>` be your monitor ID or `story_<slug>` without a monitor (`$K relay <slug> show` prints it). Run `python3 $RL route add <route id> --routine-id <id> --routine-url <url> --tracker <slug> --agent "<your name>"` (passing `--routine-url` lets `relay.py` pick the right `ROUTINE_WEBHOOK_SECRET_*` automatically on a shared box) -> `$K hook <slug>` (monitor only) -> ask Glimcastor for `$K relay <slug> apply` (pushed sources; requires Worker `1.0.0+` for `url`/`json`, `1.0.2` for feed headers / urgent / coalesce) -> `python3 $RL route ping <route id>` -> `$K routine <slug> push --id <id>`.
 4. **Report ready:** SendToAgent Glimcastor one line (`"ready: <slug>, <profile>, <crons>, push on|off|none"`) or name any blocker.
 
 ## Shadow run & cutover

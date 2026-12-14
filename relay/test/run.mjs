@@ -47,8 +47,9 @@ let [s, b, res] = await run(req(), { DEDUP }); assert.equal(s, 503); assert.deep
 [s] = await run(new Request("https://relay.test/x", { method: "PUT" })); assert.equal(s, 405); ok("non-POST -> 405");
 assert.equal(calls.length, 0);
 assert.ok(kv.has("last-error") && JSON.parse(kv.get("last-error")).what.includes("stale timestamp"));
-assert.deepEqual([...kv.keys()], ["last-error"]); kv.delete("last-error");
-ok("nothing forwarded or stored for rejects (valid-HMAC stale timestamp logged to last-error only)");
+assert.ok(kv.has("last-errors") && JSON.parse(kv.get("last-errors")).length >= 1);
+assert.deepEqual([...kv.keys()].sort(), ["last-error", "last-errors"]); kv.delete("last-error"); kv.delete("last-errors");
+ok("nothing forwarded or stored for rejects (valid-HMAC stale timestamp logged to last-error + last-errors ring)");
 [s, b] = await run(req({ age: 350, mon: "monitor_tol", meta: { tracker: "tol" } }), { ...env, WEBHOOK_TOLERANCE_S: "600" }); assert.equal(s, 200); assert.equal(b.forwarded, true);
 kv.delete("seen:monitor_tol"); kv.delete("idx:seen"); kv.delete("last-forward"); for (const k of [...kv.keys()]) if (k.startsWith("wh:")) kv.delete(k); calls.length = 0; ok("configurable WEBHOOK_TOLERANCE_S respected");
 
@@ -289,6 +290,56 @@ await assert.rejects(mod.staleCheck({ DEDUP }, Date.now()), /missing/); ok("cron
       assert.equal(dcalls[0].body.type, "source.new");
     } finally { globalThis.fetch = realFetch; }
     ok("poller-only downgrade: leftover monitor triggers and triggerStale are skipped even with PARALLEL_API_KEY, while feed pollers still run");
+  }
+
+  // --- error ring: setLastErrors batching, cap=20, health last=5, transient KV get preserves ring, corrupt JSON rebuilds
+  {
+    const ekv = new Map();
+    let failGetRing = false;
+    let eputs = 0;
+    const EDEDUP = {
+      get: async (k) => { if (failGetRing && k === "last-errors") throw new Error("transient kv get"); return ekv.get(k) ?? null; },
+      put: async (k, v) => { eputs++; ekv.set(k, v); },
+      delete: async (k) => { ekv.delete(k); },
+      list: async ({ prefix = "" } = {}) => ({ keys: [...ekv.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name })), list_complete: true }),
+    };
+    const eenv = { RELAY_MODE: "poller-only", RELAY_ADMIN_KEY: ADMIN, DEDUP: EDEDUP };
+    ekv.set("idx:seen", "[]"); ekv.set("idx:routes", "[]"); ekv.set("idx:sched", "[]");
+
+    // empty list is a no-op
+    eputs = 0;
+    await mod.setLastErrors(eenv, []);
+    assert.equal(eputs, 0);
+
+    // 25 errors in one batch -> ring capped at ERROR_RING_N (20), health returns last ERROR_HEALTH_N (5)
+    await mod.setLastErrors(eenv, Array.from({ length: 25 }, (_, i) => `err-${i + 1}`));
+    const storedRing = JSON.parse(ekv.get("last-errors"));
+    assert.equal(storedRing.length, mod.ERROR_RING_N);
+    assert.equal(storedRing[0].what, "err-6");
+    assert.equal(storedRing.at(-1).what, "err-25");
+    assert.equal(JSON.parse(ekv.get("last-error")).what, "err-25");
+    const [hs, hh] = await run(A({ op: "health" }), eenv);
+    assert.equal(hs, 200);
+    assert.equal(hh.last_errors_count, mod.ERROR_RING_N);
+    assert.equal(hh.last_errors.length, mod.ERROR_HEALTH_N);
+    assert.deepEqual(hh.last_errors.map((x) => x.what), ["err-21", "err-22", "err-23", "err-24", "err-25"]);
+
+    // transient get("last-errors") failure: updates last-error best-effort, preserves existing ring untouched
+    failGetRing = true;
+    await mod.setLastErrors(eenv, ["err-during-read-blip"]);
+    failGetRing = false;
+    assert.equal(JSON.parse(ekv.get("last-error")).what, "err-during-read-blip");
+    const preservedRing = JSON.parse(ekv.get("last-errors"));
+    assert.equal(preservedRing.length, mod.ERROR_RING_N);
+    assert.equal(preservedRing.at(-1).what, "err-25");
+
+    // corrupt JSON in last-errors rebuilds cleanly
+    ekv.set("last-errors", "{corrupt");
+    await mod.setLastErrors(eenv, ["err-rebuilt"]);
+    const rebuiltRing = JSON.parse(ekv.get("last-errors"));
+    assert.equal(rebuiltRing.length, 1);
+    assert.equal(rebuiltRing[0].what, "err-rebuilt");
+    ok("setLastErrors: no-op on empty, caps ring at 20 (health shows last 5), preserves ring on transient KV read failure, rebuilds on corrupt JSON");
   }
 }
 console.log(`all ${n} relay tests passed`);

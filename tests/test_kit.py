@@ -10,13 +10,14 @@ import json, os, time, py_compile, shutil, subprocess, sys, tempfile
 
 KIT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TK = os.path.join(KIT, "tracker.py")
-FILES = ["tracker.py", "xfilter.py", "sign_probe.py", "install.sh", "VERSION", "CHARTER.md", "relay/relay.py", "relay/src/index.ts", "relay/src/relay.ts", "relay/test/run.mjs",
+FILES = ["tracker.py", "xfilter.py", "sign_probe.py", "install.sh", "VERSION", "CHARTER.md", "AGENTS.md", "relay/relay.py", "relay/src/index.ts", "relay/src/relay.ts", "relay/test/run.mjs",
          "relay/package.json", "relay/wrangler.jsonc.example", "templates/child-description.md", "templates/child-brief.md", "templates/adopt-brief.md", "templates/enroll-brief.md",
          "relay/src/sched.ts", "relay/test/sched.mjs", "templates/cutover-brief.md",
          "skills/tracker-onboarding.md", "skills/tracker-intake.md", "skills/tracker-child.md", "skills/tracker-run.md", "skills/tracker-report.md",
          "skills/tracker-customize.md", "skills/tracker-manage.md", "skills/tracker-kit.md", "skills/tracker-relay.md",
          "tests/v051_tests.py", "tests/v052_tests.py", "tests/v053_tests.py", "tests/v054_tests.py", "tests/v055_tests.py",
-         "tests/v060_tests.py", "tests/v060_daily_digest_parity.py", "tests/v070_tests.py", "tests/v100_tests.py"]
+         "tests/v060_tests.py", "tests/v060_daily_digest_parity.py", "tests/v070_tests.py", "tests/v100_tests.py",
+         "tests/v103_tests.py"]
 results = []
 SECRET_NAMES = ["PARALLEL_WEBHOOK_SECRET", "ROUTINE_WEBHOOK_URL", "ROUTINE_SENDER_KEY"]
 
@@ -30,6 +31,8 @@ a = sys.argv[1:]
 scenario = os.environ.get("FAKE_SCENARIO", "paged")
 mid = next((x for x in a if x.startswith("monitor_")), "monitor_fake")
 ms = os.environ.get("FAKE_MON_STATE"); mstate = json.load(open(ms)) if ms and os.path.exists(ms) else {}
+# Default timestamps are "old" so stale-flag tests work; pass FAKE_LAST_RUN / FAKE_COMPLETION for fresh.
+_old = "2026-12-08T12:00:00Z"
 if os.environ.get("FAKE_CALL_LOG"): open(os.environ["FAKE_CALL_LOG"], "a").write(json.dumps(a) + "\n")
 if a[:2] == ["monitor", "create"]: print(json.dumps({"monitor_id": "monitor_created_by_mistake"})); sys.exit(0)
 if a[:2] == ["monitor", "update"]: print(json.dumps({"monitor_id": mid, "frequency": a[a.index("--frequency") + 1] if "--frequency" in a else None})); sys.exit(0)
@@ -38,7 +41,7 @@ if a[:2] in (["monitor", "get"], ["monitor", "cancel"]) and mid in os.environ.ge
 if a[:2] in (["monitor", "get"], ["monitor", "cancel"]) and os.environ.get("FAKE_MON_DOWN"):
     sys.stderr.write("Error: connection reset"); sys.exit(1)
 if a[:2] == ["monitor", "get"]:
-    print(json.dumps({"monitor_id": mid, "status": mstate.get(mid, os.environ.get("FAKE_MON_STATUS", "active")), "last_run_at": os.environ.get("FAKE_LAST_RUN", "2026-12-08T12:00:00Z"),
+    print(json.dumps({"monitor_id": mid, "status": mstate.get(mid, os.environ.get("FAKE_MON_STATUS", "active")), "last_run_at": os.environ.get("FAKE_LAST_RUN", _old),
                       "frequency": os.environ.get("FAKE_MON_FREQ", "1h"), "processor": "lite", "settings": {"query": "the old bot's query"}})); sys.exit(0)
 if a[:2] == ["monitor", "cancel"]:
     if os.environ.get("FAKE_CANCEL_FAIL"): sys.stderr.write("cancel failed: 500"); sys.exit(1)
@@ -59,7 +62,7 @@ page = "2" if "--cursor" in a else "1"
 if page == "1":
     print(json.dumps({"events": [det("mevt_aaaa0003", "new change C", "https://example.com/c"),
                                  det("mevt_aaaa0002", "new change B", "https://example.com/b"),
-                                 {"event_type": "completion", "timestamp": os.environ.get("FAKE_COMPLETION", "2026-12-08T12:00:00Z")}],
+                                 {"event_type": "completion", "timestamp": os.environ.get("FAKE_COMPLETION", _old)}],
                       "next_cursor": "p2", "warnings": [{"code": "w1", "message": "test warning"}]}))
 else:
     print(json.dumps({"events": [det("mevt_aaaa0001", "old change A", "https://example.com/a")], "next_cursor": None}))
@@ -165,6 +168,27 @@ def selfcheck():
             if not os.path.isfile(fp) or _hl.sha256(open(fp, "rb").read()).hexdigest() != want:
                 bad_sums.append(rel)
         check("SHA256SUMS digests match kit files on disk", not bad_sums, bad_sums)
+    # Anti-overfit regression check (AGENTS.md): core shipped files must stay domain- and owner-agnostic
+    import re as _re_of
+    overfit_pat = _re_of.compile(
+        r"(?i)\b0001045810\b|browse-edgar|sec-edgar|\bsec_edgar\b|finance\.yahoo\.com|google\.com/finance|farside|NVDA Watch|Crypto Watch|PQC Watch|World Watch|tyler@"
+    )
+    core_files = [
+        "tracker.py", "xfilter.py", "CHARTER.md", "AGENTS.md", "README.md",
+        "relay/src/index.ts", "relay/src/relay.ts", "relay/src/sched.ts",
+    ]
+    for sub in ("skills", "templates"):
+        sd = os.path.join(KIT, sub)
+        if os.path.isdir(sd):
+            core_files += [os.path.join(sub, fn) for fn in sorted(os.listdir(sd)) if fn.endswith(".md")]
+    leaks = []
+    for rel in core_files:
+        fp = os.path.join(KIT, rel)
+        if not os.path.isfile(fp): continue
+        txt = open(fp, encoding="utf-8", errors="replace").read()
+        m_of = overfit_pat.search(txt)
+        if m_of: leaks.append(f"{rel}:{m_of.group(0)}")
+    check("core files stay domain-agnostic (no personal/vertical overfit leaks)", not leaks, leaks)
 
 def full():
     e = Env()
@@ -217,10 +241,13 @@ def full():
         # budgets
         code, d, *_ = e.run("budget", "widgets", "tl", "--use", "2"); check("budget within cap ok", code == 0 and d["ok"])
         code, d, *_ = e.run("budget", "widgets", "tl", "--use", "1"); check("budget over cap -> exit 3", code == 3 and d["ok"] is False)
-        # stale episodes
+        # stale episodes (fresh completion/last_run so events clears the open episode instead of re-flagging)
+        import datetime as _dt
+        _fresh = (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
         code, d, *_ = e.run("stale", "widgets", "open", "test"); check("stale open notifies first time", d["notify"] is True)
         code, d, *_ = e.run("stale", "widgets", "open", "test"); check("stale open silent second time", d["notify"] is False)
-        code, d, *_ = e.run("events", "widgets"); check("events auto-closes stale episode", d["stale_closed"] is True)
+        code, d, *_ = e.run("events", "widgets", extra={"FAKE_COMPLETION": _fresh, "FAKE_LAST_RUN": _fresh})
+        check("events auto-closes stale episode", d["stale_closed"] is True, d)
         # lint
         e.run("opened", "widgets", "https://example.com/b/")
         good = os.path.join(e.dir, "good.md"); bad = os.path.join(e.dir, "bad.md")
@@ -310,6 +337,7 @@ def full():
     import v060_daily_digest_parity; v060_daily_digest_parity.run(check, Env, TK)
     import v070_tests; v070_tests.run(check, Env, TK)
     import v100_tests; v100_tests.run(check, Env, TK)
+    import v103_tests; v103_tests.run(check, Env, TK)
     relay_cli()
     install_test()
 
